@@ -1,0 +1,448 @@
+/**
+ * SKLAD VLNY – sdílená logika (čisté funkce bez závislosti na Google službách ani prohlížeči).
+ *
+ * Tento soubor je JEDINÝ zdroj pravdy. Kopie jsou generovány příkazem `npm run sync`:
+ *   backend/Core.gs   (Google Apps Script)
+ *   web/core.js       (webová apka)
+ * Testy hlídají, že kopie jsou shodné.
+ */
+var Core = (function () {
+  'use strict';
+
+  var EPS = 1e-6;
+  var LOCK_AFTER = 5;                    // počet špatných hesel před zablokováním
+  var LOCK_MS = 15 * 60 * 1000;          // délka blokace
+  var FAIL_WINDOW_MS = 15 * 60 * 1000;   // v jakém okně se špatné pokusy počítají
+  var TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // platnost přihlášení: 7 dní
+  var MAX_TOKENS = 30;
+
+  // Pevné sloupce listu Položky (za nimi následují sloupce polí)
+  var FIXED_HEADERS = ['ID', 'Kategorie', 'EAN', 'Stav', 'Minimum', 'Foto ID', 'Celkem g', 'Celkem m', 'Vytvořeno', 'Upraveno'];
+
+  var COLORS = ['bílá', 'černá', 'šedá', 'béžová', 'krémová', 'hnědá', 'červená', 'růžová', 'oranžová', 'žlutá', 'zelená', 'modrá', 'fialová'];
+
+  var DEFAULT_CATEGORIES = [
+    { key: 'vlna', name: 'Vlna', unit: 'ks' },
+    { key: 'oci', name: 'Oči', unit: 'ks' },
+    { key: 'haceky', name: 'Háčky', unit: 'ks' },
+    { key: 'vyplen', name: 'Výplň', unit: 'g' },
+    { key: 'krabicky', name: 'Krabičky', unit: 'ks' },
+    { key: 'obalky', name: 'Obálky', unit: 'ks' }
+  ];
+
+  function f(cat, key, name, type, list, unit, required, def) {
+    return { cat: cat, key: key, name: name, type: type, list: list || '', unit: unit || '', required: required !== false, def: def || '', visible: true };
+  }
+
+  var DEFAULT_FIELDS = [
+    f('vlna', 'znacka', 'Značka', 'vyber', 'znacka_vlna'),
+    f('vlna', 'barva', 'Barva', 'vyber', 'barva_vlna'),
+    f('vlna', 'navin', 'Návin', 'cislo', '', 'm'),
+    f('vlna', 'hmotnost', 'Hmotnost klubka', 'cislo', '', 'g'),
+    f('oci', 'barva', 'Barva', 'vyber', 'barva_oci', '', true, 'černá'),
+    f('oci', 'velikost', 'Velikost', 'cislo', '', 'mm'),
+    f('oci', 'tvar', 'Tvar', 'vyber', 'tvar_oci'),
+    f('haceky', 'velikost', 'Velikost', 'cislo', '', 'mm'),
+    f('haceky', 'typ', 'Typ', 'vyber', 'typ_hacku'),
+    f('krabicky', 'sirka', 'Šířka', 'cislo', '', 'cm'),
+    f('krabicky', 'delka', 'Délka', 'cislo', '', 'cm'),
+    f('krabicky', 'vyska', 'Výška', 'cislo', '', 'cm'),
+    f('krabicky', 'zavek', 'Typ závěru', 'vyber', 'zavek'),
+    f('obalky', 'sirka', 'Šířka', 'cislo', '', 'cm'),
+    f('obalky', 'delka', 'Délka', 'cislo', '', 'cm'),
+    f('obalky', 'zavek', 'Typ závěru', 'vyber', 'zavek')
+  ];
+
+  var DEFAULT_LISTS = {
+    barva_vlna: COLORS.slice(),
+    barva_oci: COLORS.slice(),
+    znacka_vlna: [],
+    tvar_oci: ['kulaté', 'oválné', 's pojistkou'],
+    typ_hacku: ['basic', 'ergonomický', 'průměrný'],
+    zavek: ['samolepicí', 'bez závěru', 'zip', 'tlačítko']
+  };
+
+  var FIELD_TYPES = ['text', 'cislo', 'vyber', 'ano_ne'];
+
+  // ---------- základní pomůcky ----------
+
+  function str(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+  function round6(n) { return Math.round(n * 1e6) / 1e6; }
+  function round2(n) { return Math.round(n * 100) / 100; }
+
+  // hledání bez ohledu na diakritiku, velikost písmen a mezery navíc
+  function fold(s) {
+    return str(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  }
+
+  // "1,5" / "1.5" / "1 000,5" -> číslo; cokoliv jiného -> NaN
+  function parseNumber(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : NaN;
+    var t = str(v).replace(/\s+/g, '').replace(',', '.');
+    if (t === '' || !/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return NaN;
+    return Number(t);
+  }
+
+  // číslo pro zobrazení v češtině (čárka, bez zbytečných nul)
+  function fmt(n, maxDec) {
+    if (n === null || n === undefined || n === '' || !isFinite(Number(n))) return '';
+    var d = maxDec === undefined ? 2 : maxDec;
+    var s = String(Math.round(Number(n) * Math.pow(10, d)) / Math.pow(10, d));
+    return s.replace('.', ',');
+  }
+
+  function isInt(n) { return isFinite(n) && Math.floor(n) === n; }
+
+  function isRid(v) { return typeof v === 'string' && /^[A-Za-z0-9_-]{6,40}$/.test(v); }
+
+  // ---------- kategorie a pole ----------
+
+  function headerFor(field) {
+    return field.unit ? field.name + ' (' + field.unit + ')' : field.name;
+  }
+
+  // pole kategorie seřazená podle pořadí; hidden=true vrátí i skrytá
+  function categoryFields(allFields, cat, includeHidden) {
+    return allFields.filter(function (x) { return x.cat === cat && (includeHidden || x.visible); })
+      .sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+
+  function defaultsFor(fields) {
+    var out = {};
+    fields.forEach(function (x) { if (x.def !== '' && x.def !== undefined) out[x.key] = x.def; });
+    return out;
+  }
+
+  function stockUnit(categories, cat) {
+    var c = categories.filter(function (x) { return x.key === cat; })[0];
+    return c ? c.unit : '';
+  }
+
+  function slugify(s) {
+    var t = fold(s).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    return t;
+  }
+
+  // ---------- validace hodnot polí ----------
+
+  /**
+   * fields: pole definic kategorie (jen viditelná se validují)
+   * lists:  { nazevSeznamu: [hodnoty] }
+   * values: { klíč: surová hodnota }
+   * Vrací { values: vyčištěné hodnoty, errors: [texty] }
+   */
+  function validateValues(fields, lists, values) {
+    var out = {}, errors = [];
+    fields.forEach(function (fd) {
+      if (!fd.visible) return;
+      var raw = values ? values[fd.key] : undefined;
+      var label = fd.name;
+      var empty = raw === undefined || raw === null || str(raw) === '';
+      if (empty) {
+        if (fd.required) errors.push('Vyplň pole „' + label + '“.');
+        out[fd.key] = '';
+        return;
+      }
+      if (fd.type === 'cislo') {
+        var n = parseNumber(raw);
+        if (isNaN(n) || n <= 0) errors.push('Pole „' + label + '“ musí být číslo větší než 0.');
+        else if (n > 1e9) errors.push('Pole „' + label + '“ je příliš velké.');
+        else out[fd.key] = round6(n);
+      } else if (fd.type === 'vyber') {
+        var list = (lists && lists[fd.list]) || [];
+        var want = fold(raw), hit = null;
+        for (var i = 0; i < list.length; i++) if (fold(list[i]) === want) { hit = list[i]; break; }
+        if (hit === null) errors.push('Hodnota „' + str(raw) + '“ není v seznamu pole „' + label + '“.');
+        else out[fd.key] = hit;
+      } else if (fd.type === 'ano_ne') {
+        var t = fold(raw);
+        if (raw === true || t === 'ano' || t === 'true' || t === '1') out[fd.key] = 'ano';
+        else if (raw === false || t === 'ne' || t === 'false' || t === '0') out[fd.key] = 'ne';
+        else errors.push('Pole „' + label + '“ musí být ano nebo ne.');
+      } else {
+        var s = str(raw);
+        if (s.length > 200) errors.push('Pole „' + label + '“ je příliš dlouhé (max. 200 znaků).');
+        else out[fd.key] = s;
+      }
+    });
+    return { values: out, errors: errors };
+  }
+
+  function validateEan(v) {
+    var e = str(v).replace(/\s+/g, '');
+    if (e.length > 40) return { error: 'EAN je příliš dlouhý.' };
+    return { ean: e };
+  }
+
+  function validateMin(v) {
+    if (v === undefined || v === null || str(v) === '') return { min: '' };
+    var n = parseNumber(v);
+    if (isNaN(n) || n < 0 || n > 1e9) return { error: 'Minimum musí být číslo od 0.' };
+    return { min: round6(n) };
+  }
+
+  // ---------- duplicity ----------
+
+  function itemKey(cat, fields, values) {
+    var parts = fields.filter(function (x) { return x.visible; }).map(function (fd) {
+      var v = values[fd.key];
+      if (fd.type === 'cislo') return fd.key + '=' + (v === '' || v === undefined ? '' : String(round6(Number(v))));
+      return fd.key + '=' + fold(v);
+    });
+    return cat + '|' + parts.join('|');
+  }
+
+  /**
+   * items: [{ id, cat, ean, vals }]   fieldsByCat: { cat: [pole] }
+   * Vrací { type: 'pole'|'ean', item } nebo null.
+   */
+  function findDuplicate(items, fieldsByCat, cat, values, ean, excludeId) {
+    var key = itemKey(cat, fieldsByCat[cat] || [], values);
+    var e = str(ean);
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (excludeId && it.id === excludeId) continue;
+      if (e !== '' && str(it.ean) === e) return { type: 'ean', item: it };
+    }
+    for (var j = 0; j < items.length; j++) {
+      var it2 = items[j];
+      if (excludeId && it2.id === excludeId) continue;
+      if (it2.cat === cat && itemKey(cat, fieldsByCat[cat] || [], it2.vals) === key) return { type: 'pole', item: it2 };
+    }
+    return null;
+  }
+
+  // ---------- celkové hodnoty ----------
+
+  /** Celkem gramů a metrů položky (jen vlna a výplň; jinak null). */
+  function totals(item) {
+    var stav = Number(item.stav) || 0;
+    if (item.cat === 'vlna') {
+      var h = Number(item.vals && item.vals.hmotnost), m = Number(item.vals && item.vals.navin);
+      return { g: h > 0 ? round6(stav * h) : null, m: m > 0 ? round6(stav * m) : null };
+    }
+    if (item.cat === 'vyplen') return { g: round6(stav), m: null };
+    return { g: null, m: null };
+  }
+
+  function categoryTotals(items) {
+    var g = 0, m = 0, ks = 0, n = 0;
+    items.forEach(function (it) {
+      var t = totals(it);
+      if (t.g !== null) g += t.g;
+      if (t.m !== null) m += t.m;
+      ks += Number(it.stav) || 0;
+      n++;
+    });
+    return { items: n, stav: round6(ks), g: round6(g), m: round6(m) };
+  }
+
+  // ---------- množství a dávky ----------
+
+  /**
+   * Převod zadaného množství na jednotku skladu.
+   * catUnit: 'ks' | 'g'; unit: co uživatel zadal ('ks' | 'g')
+   * Vrací { qty } nebo { error }.
+   */
+  function toStockQty(item, catUnit, qty, unit) {
+    var n = parseNumber(qty);
+    if (isNaN(n) || n <= 0) return { error: 'Množství musí být číslo větší než 0.' };
+    if (n > 1e7) return { error: 'Množství je příliš velké.' };
+    var u = str(unit) || catUnit;
+    if (catUnit === 'g') {
+      if (u !== 'g') return { error: 'Výplň se eviduje v gramech.' };
+      return { qty: round6(n) };
+    }
+    if (u === 'ks') {
+      if (!isInt(n)) return { error: 'Počet kusů musí být celé číslo.' };
+      return { qty: n };
+    }
+    if (u === 'g') {
+      if (item.cat !== 'vlna') return { error: 'Gramy lze zadat jen u vlny.' };
+      var h = Number(item.vals && item.vals.hmotnost);
+      if (!(h > 0)) return { error: 'Položka nemá vyplněnou hmotnost klubka.' };
+      return { qty: round6(n / h) };
+    }
+    return { error: 'Neplatná jednotka.' };
+  }
+
+  /**
+   * Příjem: vytvoří parametry dávky.
+   * ks-kategorie: price = cena za 1 ks s DPH, qty celé číslo
+   * g-kategorie:  priceTotal = cena za celou dávku s DPH, qty v gramech
+   */
+  function makeBatch(catUnit, qty, price, priceTotal) {
+    var q = parseNumber(qty);
+    if (isNaN(q) || q <= 0) return { error: 'Množství musí být číslo větší než 0.' };
+    if (q > 1e7) return { error: 'Množství je příliš velké.' };
+    if (catUnit === 'g') {
+      var t = parseNumber(priceTotal);
+      if (isNaN(t) || t < 0 || t > 1e9) return { error: 'Zadej cenu celé dávky (od 0).' };
+      return { qty: round6(q), unitPrice: round6(t / q), total: round2(t) };
+    }
+    if (!isInt(q)) return { error: 'Počet kusů musí být celé číslo.' };
+    var p = parseNumber(price);
+    if (isNaN(p) || p < 0 || p > 1e9) return { error: 'Zadej cenu za 1 ks (od 0).' };
+    return { qty: q, unitPrice: round6(p), total: round2(p * q) };
+  }
+
+  function idNumber(id) {
+    var m = /(\d+)\s*$/.exec(String(id));
+    return m ? Number(m[1]) : 0;
+  }
+
+  function nextId(prefix, existingIds) {
+    var max = 0;
+    existingIds.forEach(function (id) {
+      if (String(id).indexOf(prefix + '-') === 0) max = Math.max(max, idNumber(id));
+    });
+    var n = String(max + 1);
+    while (n.length < 4) n = '0' + n;
+    return prefix + '-' + n;
+  }
+
+  function sumLeft(batches) {
+    return round6(batches.reduce(function (a, b) { return a + (Number(b.left) || 0); }, 0));
+  }
+
+  /**
+   * FIFO: odečte qty z dávek od nejstarší (datum, pak číslo dávky).
+   * batches: [{ id, date, left }]
+   * Vrací { ok: true, consumed: [{ id, q }] } nebo { ok: false, available }.
+   */
+  function fifoConsume(batches, qty) {
+    var avail = sumLeft(batches);
+    if (qty - avail > EPS) return { ok: false, available: avail };
+    var sorted = batches.filter(function (b) { return Number(b.left) > 0; }).sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return idNumber(a.id) - idNumber(b.id);
+    });
+    var need = qty, consumed = [];
+    for (var i = 0; i < sorted.length && need > EPS; i++) {
+      var take = Math.min(Number(sorted[i].left), need);
+      take = round6(take);
+      if (take > 0) { consumed.push({ id: sorted[i].id, q: take }); need = round6(need - take); }
+    }
+    return { ok: true, consumed: consumed };
+  }
+
+  /** Průměrná nákupní cena za jednotku ze zbývajících dávek (vážená, bez dávek bez ceny). */
+  function averageUnitPrice(batches) {
+    var q = 0, total = 0;
+    batches.forEach(function (b) {
+      var left = Number(b.left) || 0;
+      if (left > 0 && b.unitPrice !== '' && b.unitPrice !== null && b.unitPrice !== undefined) {
+        q += left;
+        total += left * Number(b.unitPrice);
+      }
+    });
+    return q > 0 ? round6(total / q) : null;
+  }
+
+  // ---------- hledání a filtry (web) ----------
+
+  function searchText(item, categories) {
+    var cat = categories.filter(function (c) { return c.key === item.cat; })[0];
+    var parts = [item.id, item.ean, cat ? cat.name : item.cat];
+    Object.keys(item.vals || {}).forEach(function (k) {
+      var v = item.vals[k];
+      parts.push(v);
+      if (typeof v === 'number') parts.push(fmt(v, 3)); // i zápis s českou čárkou (2,5)
+    });
+    return fold(parts.join(' '));
+  }
+
+  function isLow(item) {
+    return item.min !== '' && item.min !== null && item.min !== undefined && Number(item.stav) < Number(item.min);
+  }
+
+  /**
+   * filters: { cat, vals: { klíč: hodnota }, low: bool }
+   * Každé slovo v dotazu musí být obsaženo (bez diakritiky a velikosti písmen).
+   */
+  function searchItems(items, categories, query, filters) {
+    var flt = filters || {};
+    var words = fold(query).split(' ').filter(Boolean);
+    return items.filter(function (it) {
+      if (flt.cat && it.cat !== flt.cat) return false;
+      if (flt.low && !isLow(it)) return false;
+      if (flt.vals) {
+        var keys = Object.keys(flt.vals);
+        for (var i = 0; i < keys.length; i++) {
+          if (flt.vals[keys[i]] === '' || flt.vals[keys[i]] === undefined) continue;
+          if (fold(it.vals[keys[i]]) !== fold(flt.vals[keys[i]])) return false;
+        }
+      }
+      if (!words.length) return true;
+      var hay = searchText(it, categories);
+      return words.every(function (w) { return hay.indexOf(w) !== -1; });
+    });
+  }
+
+  /** Krátký popis položky pro historii a seznamy. */
+  function describe(item, categories, fields) {
+    var cat = categories.filter(function (c) { return c.key === item.cat; })[0];
+    var parts = [cat ? cat.name : item.cat];
+    (fields || []).filter(function (x) { return x.cat === item.cat && x.visible; })
+      .sort(function (a, b) { return (a.order || 0) - (b.order || 0); })
+      .forEach(function (fd) {
+        var v = item.vals ? item.vals[fd.key] : '';
+        if (v === '' || v === undefined) return;
+        parts.push(fd.type === 'cislo' ? fmt(v, 3) + (fd.unit ? ' ' + fd.unit : '') : v);
+      });
+    return parts.join(' · ');
+  }
+
+  // ---------- přihlášení: blokace a tokeny ----------
+
+  function authStatus(state, now) {
+    var st = state || {};
+    if (st.until && st.until > now) return { locked: true, until: st.until, attemptsLeft: 0 };
+    var recent = (st.fails || []).filter(function (t) { return now - t < FAIL_WINDOW_MS; });
+    return { locked: false, until: 0, attemptsLeft: Math.max(0, LOCK_AFTER - recent.length) };
+  }
+
+  function authRegisterFail(state, now) {
+    var st = state || {};
+    if (st.until && st.until > now) return { fails: [], until: st.until };
+    var recent = (st.fails || []).filter(function (t) { return now - t < FAIL_WINDOW_MS; });
+    recent.push(now);
+    if (recent.length >= LOCK_AFTER) return { fails: [], until: now + LOCK_MS };
+    return { fails: recent, until: 0 };
+  }
+
+  function authRegisterSuccess() { return { fails: [], until: 0 }; }
+
+  function tokenValid(rec, now, pinHash) {
+    return !!rec && rec.exp > now && rec.ph === pinHash;
+  }
+
+  // zahodí prošlé tokeny a nechá nejvýš max nejnovějších
+  function pruneTokens(map, now, max) {
+    var keys = Object.keys(map || {}).filter(function (k) { return map[k].exp > now; })
+      .sort(function (a, b) { return map[b].exp - map[a].exp; })
+      .slice(0, max || MAX_TOKENS);
+    var out = {};
+    keys.forEach(function (k) { out[k] = map[k]; });
+    return out;
+  }
+
+  return {
+    EPS: EPS, LOCK_AFTER: LOCK_AFTER, LOCK_MS: LOCK_MS, FAIL_WINDOW_MS: FAIL_WINDOW_MS,
+    TOKEN_TTL_MS: TOKEN_TTL_MS, MAX_TOKENS: MAX_TOKENS,
+    FIXED_HEADERS: FIXED_HEADERS, FIELD_TYPES: FIELD_TYPES, COLORS: COLORS,
+    DEFAULT_CATEGORIES: DEFAULT_CATEGORIES, DEFAULT_FIELDS: DEFAULT_FIELDS, DEFAULT_LISTS: DEFAULT_LISTS,
+    str: str, round6: round6, round2: round2, fold: fold, parseNumber: parseNumber, fmt: fmt, isInt: isInt, isRid: isRid,
+    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, slugify: slugify,
+    validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
+    itemKey: itemKey, findDuplicate: findDuplicate,
+    totals: totals, categoryTotals: categoryTotals,
+    toStockQty: toStockQty, makeBatch: makeBatch, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
+    fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
+    searchItems: searchItems, isLow: isLow, describe: describe,
+    authStatus: authStatus, authRegisterFail: authRegisterFail, authRegisterSuccess: authRegisterSuccess,
+    tokenValid: tokenValid, pruneTokens: pruneTokens
+  };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = Core;

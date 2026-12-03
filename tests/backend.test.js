@@ -1,0 +1,768 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { makeBackend } = require('./mocks.js');
+
+const PHOTO = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-bytes').toString('base64');
+const VLNA = { znacka: 'Drops', barva: 'bílá', navin: '120,5', hmotnost: '50' };
+
+function fresh() {
+  const b = makeBackend();
+  b.setup();
+  // seznam značek je ve výchozím stavu prázdný – značka se přidá jako v apce
+  b.call('listAdd', { list: 'znacka_vlna', value: 'Drops' });
+  b.call('listAdd', { list: 'znacka_vlna', value: 'Alize' });
+  return b;
+}
+
+function mkVlna(b, extra) {
+  const r = b.call('itemCreate', Object.assign({ cat: 'vlna', vals: VLNA }, extra || {}));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return r;
+}
+
+const items = (b) => b.call('state').state.items;
+const logRows = (b) => b.sheet('Pohyby').table();
+
+// ===================== setup a základ =====================
+
+test('setup odmítne výchozí heslo', () => {
+  const b = makeBackend({ pin: null });
+  assert.throws(() => b.setup(), /PIN/);
+});
+
+test('setup vytvoří listy, kategorie, pole a seznamy', () => {
+  const b = makeBackend();
+  b.setup();
+  ['Položky', 'Kategorie', 'Pole', 'Číselníky', 'Dávky', 'Pohyby', 'Nastavení'].forEach((n) => assert.ok(b.sheet(n), n));
+  assert.equal(b.sheet('List 1'), null, 'prázdný výchozí list se smaže');
+  assert.equal(b.sheet('Kategorie').table().length, 6);
+  assert.equal(b.sheet('Pole').table().length, 16);
+  const hdr = b.sheet('Položky').headers();
+  ['ID', 'Stav', 'Celkem g', 'Celkem m', 'Značka', 'Barva', 'Návin (m)', 'Hmotnost klubka (g)', 'Velikost (mm)', 'Šířka (cm)', 'Výška (cm)', 'Typ závěru'].forEach((h) => assert.ok(hdr.includes(h), h));
+  assert.equal(hdr.filter((h) => h === 'Barva').length, 1, 'barva vlny a očí sdílí jeden sloupec');
+  assert.equal(hdr.filter((h) => h === 'Velikost (mm)').length, 1);
+  assert.equal(b.doGet(), 'Sklad vlny API běží.');
+});
+
+test('setup lze spustit opakovaně bez ztráty dat', () => {
+  const b = fresh();
+  mkVlna(b);
+  b.setup();
+  assert.equal(b.sheet('Pole').table().length, 16);
+  assert.equal(items(b).length, 1);
+  assert.equal(b.sheet('Číselníky').table().filter((x) => x['Seznam'] === 'znacka_vlna').length, 2);
+});
+
+// ===================== přihlášení =====================
+
+test('bez tokenu nejde nic kromě přihlášení a stavu blokace', () => {
+  const b = makeBackend();
+  b.setup();
+  const r = b.raw({ action: 'state' });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'AUTH');
+  assert.equal(b.raw({ action: 'state', token: 'x'.repeat(64) }).code, 'AUTH');
+  assert.equal(b.raw({ action: 'authStatus' }).attemptsLeft, 5);
+});
+
+test('přihlášení správným heslem vydá token; token se ukládá jen jako otisk', () => {
+  const b = makeBackend();
+  b.setup();
+  const l = b.login();
+  assert.equal(l.ok, true);
+  assert.ok(l.token.length >= 64);
+  assert.equal(l.expires, b.clock.now + 7 * 24 * 3600 * 1000);
+  assert.equal(b.call('state').ok, true);
+  assert.ok(!b.store.TOKENS.includes(l.token), 'raw token nesmí být v úložišti');
+  assert.ok(!b.store.TOKENS.includes(b.pin));
+});
+
+test('špatné heslo: počítadlo klesá, po 5. pokusu blokace na 15 minut', () => {
+  const b = makeBackend();
+  b.setup();
+  let r;
+  for (let i = 1; i <= 4; i++) {
+    r = b.login('spatne-heslo');
+    assert.equal(r.ok, false);
+    assert.equal(r.code, 'BADPIN');
+    assert.equal(r.attemptsLeft, 5 - i);
+  }
+  r = b.login('spatne-heslo');
+  assert.equal(r.code, 'LOCKED');
+  assert.equal(r.locked, true);
+  assert.equal(r.until, b.clock.now + 15 * 60 * 1000);
+  const st = b.raw({ action: 'authStatus' });
+  assert.equal(st.locked, true);
+  assert.equal(st.until, r.until);
+  assert.equal(st.attemptsLeft, 0);
+});
+
+test('během blokace se nepřijme ani správné heslo; po 15 minutách ano a počítadlo se obnoví', () => {
+  const b = makeBackend();
+  b.setup();
+  for (let i = 0; i < 5; i++) b.login('spatne-heslo');
+  b.clock.now += 14 * 60 * 1000;
+  assert.equal(b.login().code, 'LOCKED');
+  b.clock.now += 61 * 1000;
+  const ok = b.login();
+  assert.equal(ok.ok, true);
+  assert.equal(b.raw({ action: 'authStatus' }).attemptsLeft, 5);
+});
+
+test('úspěšné přihlášení vynuluje počítadlo špatných pokusů', () => {
+  const b = makeBackend();
+  b.setup();
+  b.login('x'); b.login('y'); b.login('z');
+  assert.equal(b.raw({ action: 'authStatus' }).attemptsLeft, 2);
+  assert.equal(b.login().ok, true);
+  assert.equal(b.raw({ action: 'authStatus' }).attemptsLeft, 5);
+});
+
+test('už přihlášený telefon běží dál, i když je přihlášení zablokované (varianta B)', () => {
+  const b = makeBackend();
+  b.setup();
+  const token = b.login().token;
+  const attacker = makeBackend({ ss: b.ss, props: b.store, cache: b.cacheStore, clock: b.clock });
+  for (let i = 0; i < 5; i++) attacker.login('spatne-heslo');
+  assert.equal(attacker.raw({ action: 'authStatus' }).locked, true);
+  const r = b.raw({ action: 'state', token });
+  assert.equal(r.ok, true, 'token musí dál fungovat');
+});
+
+test('token vyprší po 7 dnech', () => {
+  const b = makeBackend();
+  b.setup();
+  const token = b.login().token;
+  b.clock.now += 7 * 24 * 3600 * 1000 - 1000;
+  assert.equal(b.raw({ action: 'state', token }).ok, true);
+  b.clock.now += 2000;
+  const r = b.raw({ action: 'state', token });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'AUTH');
+});
+
+test('změna hesla v Code.gs zneplatní všechny tokeny', () => {
+  const b = makeBackend();
+  b.setup();
+  const token = b.login().token;
+  const changed = makeBackend({ pin: 'nove-heslo-456', ss: b.ss, props: b.store, cache: b.cacheStore, clock: b.clock });
+  assert.equal(changed.raw({ action: 'state', token }).code, 'AUTH');
+  assert.equal(changed.login('nove-heslo-456').ok, true);
+});
+
+test('zopakovaný požadavek se stejným rid se neprovede dvakrát', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  b.call('receive', { id, qty: 10, price: 40 });
+  const req = { action: 'issue', token: b.token, rid: 'stejneRid123', id, qty: 2 };
+  const a = b.raw(req);
+  const c = b.raw(req);
+  assert.equal(a.ok, true);
+  assert.deepEqual(c, a);
+  assert.equal(items(b)[0].stav, 8, 'výdej proběhl jen jednou');
+});
+
+test('neznámá akce je chyba', () => {
+  const b = fresh();
+  assert.equal(b.call('neexistuje').ok, false);
+});
+
+// ===================== položky =====================
+
+test('vytvoření vlny: hodnoty ve správných sloupcích Sheetu, ID, historie', () => {
+  const b = fresh();
+  const r = mkVlna(b, { ean: '8591234', min: '2' });
+  assert.equal(r.item.id, 'P-0001');
+  assert.equal(r.item.stav, 0);
+  assert.deepEqual(r.item.vals, { znacka: 'Drops', barva: 'bílá', navin: 120.5, hmotnost: 50 });
+  const row = b.sheet('Položky').table()[0];
+  assert.equal(row['Značka'], 'Drops');
+  assert.equal(row['Návin (m)'], 120.5);
+  assert.equal(row['Hmotnost klubka (g)'], 50);
+  assert.equal(row['EAN'], '8591234');
+  assert.equal(row['Minimum'], 2);
+  assert.equal(logRows(b)[0]['Akce'], 'založení');
+});
+
+test('vytvoření: povinná pole, hodnota mimo seznam, špatné číslo', () => {
+  const b = fresh();
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: { znacka: 'Drops' } }).error, /Vyplň pole/);
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'duhová' }) }).error, /není v seznamu/);
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { navin: '-5' }) }).error, /větší než 0/);
+  assert.match(b.call('itemCreate', { cat: 'neexistuje', vals: {} }).error, /Kategorie/);
+  assert.equal(items(b).length, 0);
+});
+
+test('oči a háčky, krabičky, obálky, výplň se zakládají s poli podle specifikace', () => {
+  const b = fresh();
+  assert.equal(b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: '10', tvar: 'kulaté' } }).ok, true);
+  assert.equal(b.call('itemCreate', { cat: 'haceky', vals: { velikost: '2,5', typ: 'ergonomický' } }).ok, true);
+  assert.equal(b.call('itemCreate', { cat: 'krabicky', vals: { sirka: 10, delka: 15, vyska: '5,5', zavek: 'zip' } }).ok, true);
+  assert.equal(b.call('itemCreate', { cat: 'obalky', vals: { sirka: 12, delka: 20, zavek: 'samolepicí' } }).ok, true);
+  assert.equal(b.call('itemCreate', { cat: 'vyplen', vals: {} }).ok, true);
+  assert.equal(items(b).length, 5);
+  assert.match(b.call('itemCreate', { cat: 'krabicky', vals: { sirka: 10, delka: 15, zavek: 'zip' } }).error, /Výška/);
+});
+
+test('výplň je jen jedna (druhá stejná je duplicita)', () => {
+  const b = fresh();
+  b.call('itemCreate', { cat: 'vyplen', vals: {} });
+  const r = b.call('itemCreate', { cat: 'vyplen', vals: {} });
+  assert.equal(r.code, 'DUP');
+});
+
+test('duplicita: stejná kombinace polí vrátí chybu s odkazem na existující položku', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  const r = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'drops', barva: 'BÍLÁ' }) });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'DUP');
+  assert.deepEqual(r.dup, { type: 'pole', id });
+  assert.equal(items(b).length, 1);
+});
+
+test('duplicita EAN napříč kategoriemi', () => {
+  const b = fresh();
+  const id = mkVlna(b, { ean: '111' }).item.id;
+  const r = b.call('itemCreate', { cat: 'haceky', vals: { velikost: 3, typ: 'basic' }, ean: '111' });
+  assert.equal(r.code, 'DUP');
+  assert.deepEqual(r.dup, { type: 'ean', id });
+});
+
+test('vytvoření s počátečním naskladněním: stav, dávka a historie', () => {
+  const b = fresh();
+  const r = mkVlna(b, { initial: { qty: 5, price: '45,5', supplier: 'Dodavatel A', date: '2026-11-30' } });
+  assert.equal(r.item.stav, 5);
+  assert.equal(r.batches.length, 1);
+  assert.equal(r.batches[0].unitPrice, 45.5);
+  assert.equal(r.batches[0].total, 227.5);
+  assert.equal(r.batches[0].date, '2026-11-30');
+  assert.deepEqual(logRows(b).map((x) => x['Akce']), ['založení', 'naskladnění']);
+});
+
+test('špatné počáteční naskladnění nezanechá napůl vytvořenou položku', () => {
+  const b = fresh();
+  const r = b.call('itemCreate', { cat: 'vlna', vals: VLNA, initial: { qty: 5 } });
+  assert.equal(r.ok, false);
+  assert.equal(items(b).length, 0);
+  assert.equal(b.sheet('Pohyby').getLastRow(), 1);
+});
+
+test('Celkem g a Celkem m jsou živé vzorce ve Sheetu', () => {
+  const b = fresh();
+  const v = mkVlna(b, { initial: { qty: 3, price: 40 } }).item;
+  b.call('itemCreate', { cat: 'vyplen', vals: {}, initial: { qty: '500', priceTotal: '120' } });
+  b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: 8, tvar: 'kulaté' }, initial: { qty: 10, price: 2 } });
+  const t = b.sheet('Položky').table();
+  assert.equal(t[0]['Celkem g'], 150);
+  assert.equal(t[0]['Celkem m'], 361.5);
+  assert.equal(t[1]['Celkem g'], 500);
+  assert.equal(t[1]['Celkem m'], '');
+  assert.equal(t[2]['Celkem g'], '');
+  // ruční změna ve Sheetu se hned propíše
+  const hdr = b.sheet('Položky').headers();
+  b.sheet('Položky').getRange(2, hdr.indexOf('Stav') + 1).setValue(4);
+  assert.equal(b.sheet('Položky').table()[0]['Celkem g'], 200);
+  assert.equal(v.id, 'P-0001');
+});
+
+test('vzorce zůstanou správné po smazání jiného řádku', () => {
+  const b = fresh();
+  mkVlna(b, { initial: { qty: 1, price: 10 } });
+  const second = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'černá' }), initial: { qty: 2, price: 10 } }).item;
+  b.call('itemDelete', { id: 'P-0001', mode: 'delete' });
+  const t = b.sheet('Položky').table();
+  assert.equal(t.length, 1);
+  assert.equal(t[0]['ID'], second.id);
+  assert.equal(t[0]['Celkem g'], 100);
+});
+
+test('fotka: uloží se na Drive, výměna a odebrání smaže starý soubor', () => {
+  const b = fresh();
+  const r = mkVlna(b, { photo: PHOTO });
+  const f1 = r.item.foto;
+  assert.ok(f1);
+  assert.equal(b.drive.files[f1].sharing[0], 'ANYONE_WITH_LINK');
+  assert.equal(b.drive.files[f1].type, 'image/jpeg');
+  const u = b.call('itemUpdate', { id: r.item.id, vals: VLNA, photo: PHOTO });
+  assert.notEqual(u.item.foto, f1);
+  assert.equal(b.drive.files[f1].trashed, true);
+  const u2 = b.call('itemUpdate', { id: r.item.id, vals: VLNA, removePhoto: true });
+  assert.equal(u2.item.foto, '');
+  assert.equal(b.drive.files[u.item.foto].trashed, true);
+});
+
+test('fotka: špatný formát a příliš velká fotka se odmítnou', () => {
+  const b = fresh();
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: VLNA, photo: 'data:text/plain;base64,AAAA' }).error, /formát/);
+  const big = 'data:image/jpeg;base64,' + Buffer.alloc(3 * 1024 * 1024 + 10).toString('base64');
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: VLNA, photo: big }).error, /velká/);
+  assert.equal(items(b).length, 0);
+});
+
+test('úprava: jakákoliv hodnota, EAN, minimum; kategorie se změnit nedá', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  const u = b.call('itemUpdate', { id, cat: 'oci', vals: Object.assign({}, VLNA, { barva: 'černá', navin: '99,9' }), ean: '777', min: '4' });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  assert.equal(u.item.cat, 'vlna');
+  assert.equal(u.item.vals.barva, 'černá');
+  assert.equal(u.item.vals.navin, 99.9);
+  assert.equal(u.item.ean, '777');
+  assert.equal(u.item.min, 4);
+  assert.equal(logRows(b).pop()['Akce'], 'úprava');
+});
+
+test('úprava nesmí vytvořit duplicitu, ale vlastní hodnoty smí zůstat', () => {
+  const b = fresh();
+  const a = mkVlna(b).item;
+  const c = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'černá' }) }).item;
+  const dup = b.call('itemUpdate', { id: c.id, vals: VLNA });
+  assert.equal(dup.code, 'DUP');
+  assert.equal(dup.dup.id, a.id);
+  assert.equal(b.call('itemUpdate', { id: a.id, vals: VLNA }).ok, true);
+});
+
+test('úprava nezmění stav ani dávky', () => {
+  const b = fresh();
+  const id = mkVlna(b, { initial: { qty: 7, price: 30 } }).item.id;
+  const u = b.call('itemUpdate', { id, vals: Object.assign({}, VLNA, { navin: 200 }) });
+  assert.equal(u.item.stav, 7);
+  assert.equal(u.batches[0].left, 7);
+});
+
+test('ručně přidaný sloupec ve Sheetu zůstane při úpravě zachován', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  const sh = b.sheet('Položky');
+  const col = sh.headers().length + 1;
+  sh.getRange(1, col).setValue('Moje poznámka');
+  sh.getRange(2, col).setValue('nechat!');
+  b.call('itemUpdate', { id, vals: VLNA, min: 1 });
+  b.call('receive', { id, qty: 2, price: 10 });
+  assert.equal(sh.table()[0]['Moje poznámka'], 'nechat!');
+});
+
+test('smazání: se stavem 0 jen smaže, mazání bez režimu se odmítne', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  assert.match(b.call('itemDelete', { id }).error, /Neplatný/);
+  assert.equal(items(b).length, 1);
+  assert.equal(b.call('itemDelete', { id, mode: 'delete' }).ok, true);
+  assert.equal(items(b).length, 0);
+});
+
+test('smazání se zásobou: „jen vyskladnit“ nechá položku se stavem 0 a zapíše výdej', () => {
+  const b = fresh();
+  const id = mkVlna(b, { initial: { qty: 5, price: 40 } }).item.id;
+  const r = b.call('itemDelete', { id, mode: 'issueAll' });
+  assert.equal(r.ok, true);
+  assert.equal(r.item.stav, 0);
+  assert.equal(items(b).length, 1);
+  const last = logRows(b).pop();
+  assert.equal(last['Akce'], 'výdej');
+  assert.equal(last['Změna'], -5);
+  assert.match(last['Poznámka'], /celé zásoby/);
+});
+
+test('smazání se zásobou: „smazat úplně“ zapíše smazání s původním stavem a smaže fotku', () => {
+  const b = fresh();
+  const r = mkVlna(b, { photo: PHOTO, initial: { qty: 5, price: 40 } });
+  const foto = r.item.foto;
+  const d = b.call('itemDelete', { id: r.item.id, mode: 'delete' });
+  assert.equal(d.ok, true);
+  assert.equal(items(b).length, 0);
+  const last = logRows(b).pop();
+  assert.equal(last['Akce'], 'smazání');
+  assert.equal(last['Změna'], -5);
+  assert.equal(b.drive.files[foto].trashed, true);
+  assert.equal(b.sheet('Dávky').table().length, 1, 'dávky zůstávají v historii');
+});
+
+test('ID smazané položky se znovu nepoužije', () => {
+  const b = fresh();
+  mkVlna(b);
+  const second = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'černá' }) }).item;
+  assert.equal(second.id, 'P-0002');
+  b.call('itemDelete', { id: 'P-0002', mode: 'delete' });
+  const third = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'šedá' }) }).item;
+  assert.equal(third.id, 'P-0003');
+});
+
+// ===================== naskladnění =====================
+
+test('naskladnění po kusech: cena za kus s DPH, dávka, stav, historie', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  const r = b.call('receive', { id, qty: 10, price: '49,90', supplier: 'Eshop', note: 'akce', date: '2026-12-01' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 10);
+  assert.deepEqual(r.batches.map((x) => [x.qty, x.left, x.unitPrice, x.total, x.date, x.supplier]), [[10, 10, 49.9, 499, '2026-12-01', 'Eshop']]);
+  const l = logRows(b).pop();
+  assert.equal(l['Akce'], 'naskladnění');
+  assert.equal(l['Změna'], 10);
+  assert.equal(l['Cena/jedn.'], 49.9);
+  assert.equal(l['Cena celkem'], 499);
+  assert.equal(l['Nový stav'], 10);
+});
+
+test('naskladnění: validace množství, ceny, data a textů', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  assert.match(b.call('receive', { id, qty: 1.5, price: 10 }).error, /celé číslo/);
+  assert.match(b.call('receive', { id, qty: 0, price: 10 }).error, /větší než 0/);
+  assert.match(b.call('receive', { id, qty: 1 }).error, /cenu/);
+  assert.match(b.call('receive', { id, qty: 1, price: -1 }).error, /cenu/);
+  assert.match(b.call('receive', { id, qty: 1, price: 1, date: '2026-13-45' }).error, /datum/i);
+  assert.match(b.call('receive', { id, qty: 1, price: 1, date: 'včera' }).error, /RRRR/);
+  assert.match(b.call('receive', { id, qty: 1, price: 1, supplier: 'x'.repeat(101) }).error, /dlouhé/);
+  assert.match(b.call('receive', { id: 'P-9999', qty: 1, price: 1 }).error, /neexistuje/);
+  assert.equal(items(b)[0].stav, 0);
+});
+
+test('naskladnění výplně: gramy a cena za celou dávku (cena za gram se dopočítá)', () => {
+  const b = fresh();
+  const id = b.call('itemCreate', { cat: 'vyplen', vals: {} }).item.id;
+  const r = b.call('receive', { id, qty: '500,5', priceTotal: '120' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 500.5);
+  assert.equal(r.batches[0].total, 120);
+  assert.equal(r.batches[0].unitPrice, Math.round((120 / 500.5) * 1e6) / 1e6);
+  const r2 = b.call('receive', { id, qty: 250, priceTotal: '80' });
+  assert.equal(r2.item.stav, 750.5);
+  assert.deepEqual(r2.item && b.call('state').state.items[0].g, 750.5);
+  assert.match(b.call('receive', { id, qty: 100, price: 5 }).error, /cenu celé dávky/);
+});
+
+// ===================== výdej =====================
+
+function stocked() {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  b.call('receive', { id, qty: 4, price: 40, date: '2026-01-01' });
+  b.call('receive', { id, qty: 6, price: 50, date: '2026-02-01' });
+  return { b, id };
+}
+
+test('výdej: FIFO přes hranici dávky, cena výdeje ze spotřebovaných dávek', () => {
+  const { b, id } = stocked();
+  const r = b.call('issue', { id, qty: 6 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 4);
+  assert.deepEqual(r.batches.map((x) => [x.date, x.left]), [['2026-02-01', 4]]);
+  const l = logRows(b).pop();
+  assert.equal(l['Akce'], 'výdej');
+  assert.equal(l['Změna'], -6);
+  assert.equal(l['Cena celkem'], 4 * 40 + 2 * 50);
+  assert.equal(l['Cena/jedn.'], Math.round((260 / 6) * 1e6) / 1e6);
+});
+
+test('výdej: nedostatek zásob se odmítne a nic se nezmění', () => {
+  const { b, id } = stocked();
+  const r = b.call('issue', { id, qty: 11 });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Skladem je jen 10/);
+  assert.equal(items(b)[0].stav, 10);
+  assert.equal(b.call('state').state.batches.reduce((a, x) => a + x.left, 0), 10);
+});
+
+test('výdej: neplatné množství a jednotky', () => {
+  const { b, id } = stocked();
+  assert.match(b.call('issue', { id, qty: 0 }).error, /větší než 0/);
+  assert.match(b.call('issue', { id, qty: 1.5 }).error, /celé číslo/);
+  assert.match(b.call('issue', { id, qty: 1, unit: 'kg' }).error, /jednotka/);
+  assert.equal(items(b)[0].stav, 10);
+});
+
+test('výdej vlny v gramech přepočítá na desetinná klubka (80 g z klubek po 50 g = 1,6 ks)', () => {
+  const { b, id } = stocked();
+  const r = b.call('issue', { id, qty: '80', unit: 'g' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 8.4);
+  assert.equal(r.item.g, 420);
+  const l = logRows(b).pop();
+  assert.equal(l['Změna'], -1.6);
+  assert.match(l['Poznámka'], /zadáno v g: 80/);
+  // FIFO i s desetinnou částí
+  assert.deepEqual(r.batches.map((x) => x.left), [2.4, 6]);
+});
+
+test('výdej v gramech jen u vlny; oči v gramech nejdou', () => {
+  const b = fresh();
+  const id = b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: 8, tvar: 'kulaté' }, initial: { qty: 10, price: 2 } }).item.id;
+  assert.match(b.call('issue', { id, qty: 5, unit: 'g' }).error, /jen u vlny/);
+  assert.equal(b.call('issue', { id, qty: 5 }).item.stav, 5);
+});
+
+test('výdej výplně v gramech', () => {
+  const b = fresh();
+  const id = b.call('itemCreate', { cat: 'vyplen', vals: {}, initial: { qty: 1000, priceTotal: 200 } }).item.id;
+  const r = b.call('issue', { id, qty: '250,5' });
+  assert.equal(r.item.stav, 749.5);
+  assert.equal(logRows(b).pop()['Cena celkem'], Math.round(250.5 * 0.2 * 100) / 100);
+  assert.match(b.call('issue', { id, qty: 5, unit: 'ks' }).error, /gramech/);
+});
+
+test('výdej celého zbytku vynuluje stav bez zbytků po desetinných číslech', () => {
+  const b = fresh();
+  const id = mkVlna(b, { initial: { qty: 1, price: 10 } }).item.id;
+  b.call('issue', { id, qty: '16,7', unit: 'g' });
+  b.call('issue', { id, qty: '16,7', unit: 'g' });
+  const r = b.call('issue', { id, qty: '16,6', unit: 'g' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 0);
+  assert.equal(r.batches.length, 0);
+});
+
+// ===================== oprava stavu =====================
+
+test('oprava stavu nahoru vytvoří dávku bez ceny, dolů spotřebuje FIFO', () => {
+  const { b, id } = stocked();
+  const up = b.call('setStock', { id, count: 12 });
+  assert.equal(up.item.stav, 12);
+  const noPrice = up.batches.find((x) => x.unitPrice === '');
+  assert.ok(noPrice);
+  assert.equal(noPrice.left, 2);
+  const down = b.call('setStock', { id, count: 3 });
+  assert.equal(down.item.stav, 3);
+  assert.equal(down.batches.reduce((a, x) => a + x.left, 0), 3);
+  const l = logRows(b).pop();
+  assert.equal(l['Akce'], 'oprava stavu');
+  assert.equal(l['Změna'], -9);
+});
+
+test('oprava stavu: stejný stav nic nezapíše; neplatné hodnoty se odmítnou', () => {
+  const { b, id } = stocked();
+  const before = b.sheet('Pohyby').getLastRow();
+  assert.equal(b.call('setStock', { id, count: 10 }).ok, true);
+  assert.equal(b.sheet('Pohyby').getLastRow(), before);
+  assert.match(b.call('setStock', { id, count: -1 }).error, /od 0/);
+  assert.match(b.call('setStock', { id, count: 'abc' }).error, /od 0/);
+  const oci = b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: 8, tvar: 'kulaté' } }).item.id;
+  assert.match(b.call('setStock', { id: oci, count: 2.5 }).error, /celé číslo/);
+});
+
+// ===================== vrácení =====================
+
+test('vrácení výdeje obnoví dávky a stav; původní řádek je označen', () => {
+  const { b, id } = stocked();
+  b.call('issue', { id, qty: 6 });
+  const r = b.call('undo', { id });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 10);
+  assert.deepEqual(r.batches.map((x) => x.left), [4, 6]);
+  const log = logRows(b);
+  assert.equal(log[log.length - 2]['Akce'], 'výdej (vráceno)');
+  assert.equal(log[log.length - 1]['Akce'], 'vrácení');
+  assert.equal(log[log.length - 1]['Změna'], 6);
+});
+
+test('vrácení naskladnění odstraní dávku; opakované vrácení jde o krok zpět', () => {
+  const { b, id } = stocked();
+  const r1 = b.call('undo', { id });
+  assert.equal(r1.item.stav, 4);
+  assert.equal(r1.batches.length, 1);
+  const r2 = b.call('undo', { id });
+  assert.equal(r2.item.stav, 0);
+  assert.equal(r2.batches.length, 0);
+  assert.match(b.call('undo', { id }).error, /Není co vracet/);
+});
+
+test('vrácení opravy stavu (nahoru i dolů)', () => {
+  const { b, id } = stocked();
+  b.call('setStock', { id, count: 15 });
+  assert.equal(b.call('undo', { id }).item.stav, 10);
+  b.call('setStock', { id, count: 2 });
+  const r = b.call('undo', { id });
+  assert.equal(r.item.stav, 10);
+  assert.deepEqual(r.batches.map((x) => x.left), [4, 6]);
+});
+
+test('vrácení naskladnění se odmítne, když už byla dávka ručně změněna', () => {
+  const { b, id } = stocked();
+  const sh = b.sheet('Dávky');
+  sh.getRange(3, 5).setValue(3);
+  const r = b.call('undo', { id });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /částečně spotřebována/);
+  assert.equal(items(b)[0].stav, 10);
+});
+
+test('vrácení: založení ani úprava se vracet nedají', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  b.call('itemUpdate', { id, vals: VLNA });
+  assert.match(b.call('undo', { id }).error, /Není co vracet/);
+});
+
+// ===================== stav a historie =====================
+
+test('stav obsahuje položky s celkovými hodnotami a jen neprázdné dávky', () => {
+  const { b, id } = stocked();
+  b.call('issue', { id, qty: 4 });
+  const s = b.call('state').state;
+  assert.equal(s.items[0].g, 300);
+  assert.equal(s.items[0].m, 6 * 120.5);
+  assert.equal(s.batches.length, 1);
+  assert.equal(s.categories.length, 6);
+  assert.equal(s.fields.length, 16);
+  assert.ok(s.lists.barva_vlna.includes('bílá'));
+});
+
+test('historie: nejnovější první, filtr podle položky, limit', () => {
+  const { b, id } = stocked();
+  const other = b.call('itemCreate', { cat: 'haceky', vals: { velikost: 3, typ: 'basic' } }).item.id;
+  b.call('issue', { id, qty: 1 });
+  const all = b.call('history', {}).rows;
+  assert.equal(all[0]['action'], 'výdej');
+  assert.equal(all[all.length - 1]['action'], 'založení');
+  const mine = b.call('history', { id }).rows;
+  assert.ok(mine.every((x) => x.item === id));
+  assert.equal(b.call('history', { id: other }).rows.length, 1);
+  assert.equal(b.call('history', { limit: 2 }).rows.length, 2);
+});
+
+test('popis položky v historii je čitelný', () => {
+  const { b } = stocked();
+  assert.equal(logRows(b)[0]['Popis položky'], 'Vlna · Drops · bílá · 120,5 m · 50 g');
+});
+
+// ===================== struktura a seznamy =====================
+
+test('nová hodnota v seznamu se přidá (bez duplicit) a půjde použít', () => {
+  const b = fresh();
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Nová' }) }).error, /není v seznamu/);
+  const r = b.call('listAdd', { list: 'znacka_vlna', value: 'Nová' });
+  assert.equal(r.value, 'Nová');
+  assert.equal(b.call('listAdd', { list: 'znacka_vlna', value: ' nová ' }).value, 'Nová');
+  assert.equal(b.call('state').state.lists.znacka_vlna.filter((x) => x === 'Nová').length, 1);
+  assert.equal(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Nová' }) }).ok, true);
+  assert.match(b.call('listAdd', { list: 'neexistuje', value: 'x' }).error, /Seznam neexistuje/);
+  assert.match(b.call('listAdd', { list: 'znacka_vlna', value: '' }).error, /hodnotu/);
+  assert.match(b.call('listAdd', { list: 'zlý název!', value: 'x' }).error, /Neplatný/);
+});
+
+test('odebrání hodnoty ze seznamu', () => {
+  const b = fresh();
+  assert.equal(b.call('listRemove', { list: 'tvar_oci', value: 'oválné' }).ok, true);
+  assert.ok(!b.call('state').state.lists.tvar_oci.includes('oválné'));
+  assert.match(b.call('listRemove', { list: 'tvar_oci', value: 'oválné' }).error, /není/);
+});
+
+test('nová kategorie s vlastními poli včetně sloupců ve Sheetu', () => {
+  const b = fresh();
+  const c = b.call('categoryNew', { name: 'Šňůry', unit: 'ks' });
+  assert.equal(c.ok, true);
+  assert.equal(c.key, 'snury');
+  assert.match(b.call('categoryNew', { name: 'Šňůry' }).error, /už existuje/);
+  assert.match(b.call('categoryNew', { name: '' }).error, /název/i);
+  const f1 = b.call('fieldNew', { cat: 'snury', name: 'Tloušťka', type: 'cislo', unit: 'mm' });
+  assert.equal(f1.ok, true, JSON.stringify(f1));
+  const f2 = b.call('fieldNew', { cat: 'snury', name: 'Materiál', type: 'vyber' });
+  assert.equal(f2.ok, true);
+  assert.ok(b.sheet('Položky').headers().includes('Tloušťka (mm)'));
+  assert.ok(b.sheet('Položky').headers().includes('Materiál'));
+  b.call('listAdd', { list: 'snury_material', value: 'bavlna' });
+  const it = b.call('itemCreate', { cat: 'snury', vals: { tloustka: '4,5', material: 'Bavlna' }, initial: { qty: 3, price: 20 } });
+  assert.equal(it.ok, true, JSON.stringify(it));
+  assert.equal(it.item.vals.material, 'bavlna');
+  assert.equal(b.sheet('Položky').table().pop()['Tloušťka (mm)'], 4.5);
+});
+
+test('nové pole: duplicitní název, vyhrazený název, neplatný typ, nová kategorie je nutná', () => {
+  const b = fresh();
+  assert.match(b.call('fieldNew', { cat: 'vlna', name: 'Barva', type: 'text' }).error, /už v kategorii/);
+  assert.match(b.call('fieldNew', { cat: 'vlna', name: 'Stav', type: 'text' }).error, /vyhrazený/);
+  assert.match(b.call('fieldNew', { cat: 'vlna', name: 'X', type: 'cokoliv' }).error, /typ/);
+  assert.match(b.call('fieldNew', { cat: 'neexistuje', name: 'X', type: 'text' }).error, /Kategorie/);
+});
+
+test('nové pole ve stávající kategorii: existující položky ho mají prázdné, přidání je vynutí při úpravě', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  b.call('fieldNew', { cat: 'vlna', name: 'Složení', type: 'text', required: true });
+  assert.equal(b.call('state').state.items[0].vals.slozeni, '');
+  assert.match(b.call('itemUpdate', { id, vals: VLNA }).error, /Složení/);
+  assert.equal(b.call('itemUpdate', { id, vals: Object.assign({}, VLNA, { slozeni: '100 % akryl' }) }).ok, true);
+  assert.equal(b.sheet('Položky').table()[0]['Složení'], '100 % akryl');
+});
+
+test('stejný klíč ve více kategoriích sdílí jeden sloupec', () => {
+  const b = fresh();
+  b.call('categoryNew', { name: 'Korálky', unit: 'ks' });
+  const before = b.sheet('Položky').headers().length;
+  b.call('fieldNew', { cat: 'korálky', name: 'Barva', type: 'vyber', list: 'barva_oci' });
+  assert.equal(b.sheet('Položky').headers().length, before);
+});
+
+test('přejmenování pole přejmenuje sloupec a data zůstanou', () => {
+  const b = fresh();
+  mkVlna(b);
+  const r = b.call('fieldEdit', { cat: 'vlna', key: 'navin', name: 'Délka nitě' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const hdr = b.sheet('Položky').headers();
+  assert.ok(hdr.includes('Délka nitě (m)'));
+  assert.ok(!hdr.includes('Návin (m)'));
+  assert.equal(b.sheet('Položky').table()[0]['Délka nitě (m)'], 120.5);
+  assert.equal(b.call('state').state.items[0].vals.navin, 120.5);
+  assert.equal(b.sheet('Položky').table()[0]['Celkem m'], 0, 'bez zásoby je celkem 0');
+});
+
+test('přejmenování pole na kolidující nebo vyhrazený název se odmítne', () => {
+  const b = fresh();
+  assert.match(b.call('fieldEdit', { cat: 'vlna', key: 'navin', name: 'Stav', unit: '' }).error, /vyhrazený/);
+  assert.match(b.call('fieldEdit', { cat: 'vlna', key: 'navin', name: 'Značka', unit: '' }).error, /už existuje/);
+  assert.match(b.call('fieldEdit', { cat: 'vlna', key: 'nic', name: 'X' }).error, /neexistuje/);
+});
+
+test('skrytí pole: už se nevyžaduje, data ve Sheetu zůstanou', () => {
+  const b = fresh();
+  const id = mkVlna(b).item.id;
+  assert.equal(b.call('fieldEdit', { cat: 'vlna', key: 'znacka', visible: false }).ok, true);
+  const u = b.call('itemUpdate', { id, vals: { barva: 'bílá', navin: 120.5, hmotnost: 50 } });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  assert.equal(u.item.vals.znacka, 'Drops');
+  assert.equal(b.sheet('Položky').table()[0]['Značka'], 'Drops');
+  assert.ok(b.sheet('Položky').headers().includes('Značka'));
+});
+
+test('nepovinné pole: úprava povinnosti a výchozí hodnoty', () => {
+  const b = fresh();
+  b.call('fieldEdit', { cat: 'oci', key: 'tvar', required: false });
+  assert.equal(b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: 7 } }).ok, true);
+  const r = b.call('fieldEdit', { cat: 'oci', key: 'barva', def: 'bílá' });
+  assert.equal(r.fields.find((x) => x.cat === 'oci' && x.key === 'barva').def, 'bílá');
+});
+
+test('ruční úprava Sheetu: seznam, pořadí sloupců a kategorie se čtou podle názvů', () => {
+  const b = fresh();
+  // ručně přidaná hodnota do číselníku
+  b.sheet('Číselníky').appendRow(['tvar_oci', 'srdíčko', 9]);
+  assert.ok(b.call('state').state.lists.tvar_oci.includes('srdíčko'));
+  // ručně vypnutá kategorie zmizí z nabídky
+  b.sheet('Kategorie').getRange(7, 5).setValue('ne'); // obálky (6. řádek dat, 7. řádek listu)
+  assert.ok(!b.call('state').state.categories.some((c) => c.key === 'obalky'));
+});
+
+test('ruční prohození sloupců v Položkách nic nerozbije', () => {
+  const b = fresh();
+  const id = mkVlna(b, { initial: { qty: 2, price: 10 } }).item.id;
+  const sh = b.sheet('Položky');
+  const hdr = sh.headers();
+  const i = hdr.indexOf('Značka') + 1, j = hdr.indexOf('Barva') + 1;
+  const a = [sh.raw(1, i), sh.raw(2, i)], c = [sh.raw(1, j), sh.raw(2, j)];
+  sh.getRange(1, i).setValue(c[0]); sh.getRange(2, i).setValue(c[1]);
+  sh.getRange(1, j).setValue(a[0]); sh.getRange(2, j).setValue(a[1]);
+  const r = b.call('issue', { id, qty: 1 });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.vals.znacka, 'Drops');
+  assert.equal(r.item.vals.barva, 'bílá');
+});
+
+test('chybějící pevný sloupec dá srozumitelnou chybu', () => {
+  const b = fresh();
+  b.sheet('Položky').getRange(1, 4).setValue('Něco jiného');
+  const r = b.call('state');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /Stav/);
+});
