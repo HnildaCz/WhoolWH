@@ -766,3 +766,296 @@ test('chybějící pevný sloupec dá srozumitelnou chybu', () => {
   assert.equal(r.ok, false);
   assert.match(r.error, /Stav/);
 });
+
+// ===================== krok 2: produkty =====================
+
+function setupProducts() {
+  const b = fresh();
+  const wool = mkVlna(b).item;                                   // 50 g, 120,5 m
+  b.call('receive', { id: wool.id, qty: '10', price: '40', date: '2026-01-01' });
+  b.call('receive', { id: wool.id, qty: '10', price: '60', date: '2026-02-01' });  // průměr 50 Kč/ks
+  const eyes = b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: '10', tvar: 'kulaté' }, initial: { qty: '20', price: '3', date: '2026-01-01' } }).item;
+  const fill = b.call('itemCreate', { cat: 'vyplen', vals: {}, initial: { qty: '500', priceTotal: '50', date: '2026-01-01' } }).item;
+  const hook = b.call('itemCreate', { cat: 'haceky', vals: { velikost: '2,5', typ: 'basic' }, initial: { qty: '3', price: '20', date: '2026-01-01' } }).item;
+  return { b, wool, eyes, fill, hook };
+}
+
+function mkProduct(ctx, extra) {
+  const r = ctx.b.call('productCreate', Object.assign({
+    name: 'Medvídek', note: 'sada', hours: '2', rate: '',
+    lines: [{ item: ctx.wool.id, qty: '120,5', unit: 'm' }, { item: ctx.eyes.id, qty: '2', unit: 'ks' }, { item: ctx.fill.id, qty: '100', unit: 'g' }, { item: ctx.hook.id, qty: '1', unit: 'ks' }]
+  }, extra || {}));
+  assert.equal(r.ok, true, JSON.stringify(r));
+  return r.product;
+}
+
+test('setup vytvoří listy produktů a nastavení sazby', () => {
+  const b = fresh();
+  ['Produkty', 'Složení', 'Verze produktů', 'Výdeje produktů'].forEach((n) => assert.ok(b.sheet(n), n));
+  assert.ok(b.sheet('Nastavení').table().some((r) => r['Klíč'] === 'Hodinová sazba'));
+  b.setup();
+  assert.equal(b.sheet('Nastavení').table().filter((r) => r['Klíč'] === 'Hodinová sazba').length, 1);
+});
+
+test('vlna se vydává i v metrech', () => {
+  const { b, wool } = setupProducts();
+  const r = b.call('issue', { id: wool.id, qty: '60,25', unit: 'm' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 19.5);
+  assert.ok(logRows(b).some((x) => /zadáno v m/.test(x['Poznámka'])));
+});
+
+test('vytvoření produktu: řádky, verze, ID PR-0001, žádný odpis ze skladu', () => {
+  const ctx = setupProducts();
+  const before = items(ctx.b).map((i) => i.stav);
+  const p = mkProduct(ctx);
+  assert.equal(p.id, 'PR-0001');
+  assert.equal(p.lines.length, 4);
+  assert.equal(p.hours, 2);
+  assert.deepEqual(items(ctx.b).map((i) => i.stav), before);
+  assert.equal(ctx.b.sheet('Produkty').table().length, 1);
+  assert.equal(ctx.b.sheet('Složení').table().length, 4);
+  assert.equal(ctx.b.sheet('Verze produktů').table()[0]['Změna'], 'vytvořeno');
+  const st = ctx.b.call('state').state;
+  assert.equal(st.products.length, 1);
+  assert.equal(st.settings.rate, 0);
+  assert.equal(ctx.b.call('productCreate', { name: 'Druhý', lines: [{ item: ctx.eyes.id, qty: '1' }] }).product.id, 'PR-0002');
+});
+
+test('state nese lastPrice položek i vyčerpaných', () => {
+  const { b, wool } = setupProducts();
+  b.call('issue', { id: wool.id, qty: '20' });
+  const w = b.call('state').state.items.find((i) => i.id === wool.id);
+  assert.equal(w.stav, 0);
+  assert.equal(w.lastPrice, 60);
+});
+
+test('produkt: kontroly vstupu a duplicity', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const noName = ctx.b.call('productCreate', { name: '', lines: [{ item: ctx.eyes.id, qty: '1' }] });
+  assert.equal(noName.ok, false);
+  const noLines = ctx.b.call('productCreate', { name: 'x', lines: [] });
+  assert.equal(noLines.ok, false);
+  const ghost = ctx.b.call('productCreate', { name: 'x', lines: [{ item: 'P-9999', qty: '1' }] });
+  assert.equal(ghost.ok, false);
+  const dupLine = ctx.b.call('productCreate', { name: 'x', lines: [{ item: ctx.eyes.id, qty: '1' }, { item: ctx.eyes.id, qty: '2' }] });
+  assert.equal(dupLine.ok, false);
+  // stejné složení (jinak zadané množství i pořadí) = duplicita
+  const dup = ctx.b.call('productCreate', {
+    name: 'Jiný název',
+    lines: [{ item: ctx.hook.id, qty: '1' }, { item: ctx.fill.id, qty: '100', unit: 'g' }, { item: ctx.eyes.id, qty: '2' }, { item: ctx.wool.id, qty: '1', unit: 'ks' }]
+  });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.code, 'DUP');
+  assert.deepEqual(dup.dup, { type: 'product', id: p.id });
+  // jiné množství je v pořádku, i se stejným názvem
+  const ok = ctx.b.call('productCreate', { name: 'Medvídek', lines: [{ item: ctx.eyes.id, qty: '3' }] });
+  assert.equal(ok.ok, true);
+  assert.equal(ctx.b.sheet('Produkty').table().length, 2);
+});
+
+test('úprava produktu: verze se zapisují, složení se nahradí, duplicita jiného produktu se odmítne', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const other = ctx.b.call('productCreate', { name: 'Oči', lines: [{ item: ctx.eyes.id, qty: '4' }] }).product;
+  const r = ctx.b.call('productUpdate', { id: p.id, name: 'Medvídek velký', note: '', hours: '3', rate: '200', lines: [{ item: ctx.eyes.id, qty: '2' }, { item: ctx.hook.id, qty: '1' }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.product.lines.length, 2);
+  assert.equal(r.product.rate, 200);
+  assert.equal(ctx.b.sheet('Složení').table().filter((x) => x['ID produktu'] === p.id).length, 2);
+  assert.equal(ctx.b.sheet('Složení').table().filter((x) => x['ID produktu'] === other.id).length, 1, 'cizí složení se nedotkne');
+  const hist = ctx.b.call('productHistory', { id: p.id });
+  assert.equal(hist.versions.length, 2);
+  assert.match(hist.versions[0].change, /název.*poznámka.*hodiny.*sazba.*složení/);
+  assert.equal(hist.versions[0].data.lines.length, 2);
+  // uložení beze změny nezapisuje verzi
+  ctx.b.call('productUpdate', { id: p.id, name: 'Medvídek velký', hours: '3', rate: '200', lines: [{ item: ctx.eyes.id, qty: '2' }, { item: ctx.hook.id, qty: '1' }] });
+  assert.equal(ctx.b.call('productHistory', { id: p.id }).versions.length, 2);
+  // převedení na složení jiného produktu = duplicita
+  const clash = ctx.b.call('productUpdate', { id: p.id, name: 'x', lines: [{ item: ctx.eyes.id, qty: '4' }] });
+  assert.equal(clash.code, 'DUP');
+  assert.equal(clash.dup.id, other.id);
+});
+
+test('vyskladnění produktu: odečte všechny položky FIFO, zapíše výdej a pohyby', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ctx.b.call('settingsSet', { rate: '150' });
+  const r = ctx.b.call('productIssue', { id: p.id, pieces: '2', price: '399,5' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const by = {};
+  r.items.forEach((i) => { by[i.id] = i; });
+  assert.equal(by[ctx.wool.id].stav, 20 - 2 * 120.5 / 120.5, 'vlna: 2 × 120,5 m = 2 klubka');
+  assert.equal(by[ctx.eyes.id].stav, 16);
+  assert.equal(by[ctx.fill.id].stav, 300);
+  assert.equal(by[ctx.hook.id].stav, 1);
+  const rows = ctx.b.sheet('Výdeje produktů').table();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]['Kusů'], 2);
+  assert.equal(rows[0]['Prodejní cena/ks'], 399.5);
+  assert.equal(rows[0]['Prodejní cena celkem'], 799);
+  assert.equal(rows[0]['Práce/ks'], 300);
+  // materiál/ks: vlna 1 ks × 50 + oči 2 × 3 + výplň 100 g × 0,1 + háček 20 = 86
+  assert.equal(rows[0]['Materiál/ks'], 86);
+  assert.equal(rows[0]['Náklady/ks'], 386);
+  assert.equal(rows[0]['Náklady celkem'], 772);
+  const pohyby = logRows(ctx.b).filter((x) => x['Akce'] === 'výdej produktu');
+  assert.equal(pohyby.length, 4);
+  assert.ok(pohyby.every((x) => /VP-0001 PR-0001 Medvídek ×2/.test(x['Poznámka'])));
+  // FIFO: nejstarší dávka vlny (40 Kč) se spotřebuje první
+  const woolBatches = ctx.b.sheet('Dávky').table().filter((x) => x['ID položky'] === ctx.wool.id);
+  assert.equal(woolBatches[0]['Množství zbývá'], 8);
+  assert.equal(woolBatches[1]['Množství zbývá'], 10);
+});
+
+test('vyskladnění bez prodejní ceny: cena zůstane prázdná', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: '1' }).ok, true);
+  const row = ctx.b.sheet('Výdeje produktů').table()[0];
+  assert.equal(row['Prodejní cena/ks'], '');
+  assert.equal(row['Prodejní cena celkem'], '');
+});
+
+test('vyskladnění se zablokuje při nedostatku, nic se neodepíše a vrátí seznam chybějících', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const before = JSON.stringify(items(ctx.b));
+  const r = ctx.b.call('productIssue', { id: p.id, pieces: '5' });   // háčky: 3 ks, potřeba 5
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'MISSING');
+  assert.deepEqual(r.missing.map((m) => [m.item, m.missing]), [[ctx.hook.id, 2]]);
+  assert.match(r.error, /chybí 2 ks/);
+  assert.equal(JSON.stringify(items(ctx.b)), before);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table().length, 0);
+  assert.equal(logRows(ctx.b).filter((x) => x['Akce'] === 'výdej produktu').length, 0);
+});
+
+test('vyskladnění: neplatný počet kusů a cena', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ['0', '1,5', '', 'abc', '-1'].forEach((n) => assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: n }).ok, false, n));
+  assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: '1', price: '-5' }).ok, false);
+  assert.equal(ctx.b.call('productIssue', { id: 'PR-9999', pieces: '1' }).ok, false);
+});
+
+test('vrácení vyskladnění produktu vrátí zásoby a označí záznamy', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const before = JSON.stringify(items(ctx.b).map((i) => [i.id, i.stav]));
+  ctx.b.call('productIssue', { id: p.id, pieces: '2', price: '100' });
+  const r = ctx.b.call('productUndo', { id: p.id });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(JSON.stringify(items(ctx.b).map((i) => [i.id, i.stav])), before);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table()[0]['Stav'], 'vráceno');
+  assert.ok(logRows(ctx.b).filter((x) => /výdej produktu/.test(x['Akce'])).every((x) => /vráceno/.test(x['Akce'])));
+  assert.equal(logRows(ctx.b).filter((x) => x['Akce'] === 'vrácení').length, 4);
+  // druhé vrácení už nemá co vracet
+  assert.equal(ctx.b.call('productUndo', { id: p.id }).ok, false);
+  // vyskladnit lze znovu
+  assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: '1' }).ok, true);
+});
+
+test('vrácení se vztahuje na poslední nevrácený výdej produktu', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  ctx.b.call('productIssue', { id: p.id, pieces: '2' });
+  ctx.b.call('productUndo', { id: p.id });
+  const rows = ctx.b.sheet('Výdeje produktů').table();
+  assert.deepEqual(rows.map((x) => x['Stav']), ['', 'vráceno']);
+  assert.equal(items(ctx.b).find((i) => i.id === ctx.eyes.id).stav, 18);
+});
+
+test('běžné vrácení položky odmítne, když poslední operací je výdej produktu', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  const r = ctx.b.call('undo', { id: ctx.eyes.id });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /výdej produktu/);
+});
+
+test('položku použitou v produktu nelze smazat, vyskladnit ji ale lze', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const r = ctx.b.call('itemDelete', { id: ctx.eyes.id, mode: 'delete' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /PR-0001 Medvídek/);
+  assert.equal(ctx.b.call('itemDelete', { id: ctx.eyes.id, mode: 'issueAll' }).ok, true);
+  // po odebrání ze složení smazat jde
+  ctx.b.call('productUpdate', { id: p.id, name: 'Medvídek', lines: [{ item: ctx.hook.id, qty: '1' }] });
+  assert.equal(ctx.b.call('itemDelete', { id: ctx.eyes.id, mode: 'delete' }).ok, true);
+});
+
+test('změna návinu vlny nezmění zadané množství v produktu, jen odpis', () => {
+  const ctx = setupProducts();
+  const p = ctx.b.call('productCreate', { name: 'Vlna', lines: [{ item: ctx.wool.id, qty: '60', unit: 'm' }] }).product;
+  assert.equal(p.lines[0].qty, 60);
+  const upd = ctx.b.call('itemUpdate', { id: ctx.wool.id, vals: Object.assign({}, VLNA, { navin: '240' }) });
+  assert.equal(upd.ok, true, JSON.stringify(upd));
+  const st = ctx.b.call('state').state;
+  assert.equal(st.products[0].lines[0].qty, 60);
+  assert.equal(st.products[0].lines[0].unit, 'm');
+  const r = ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  assert.equal(r.items[0].stav, 19.75, '60 m / 240 m = 0,25 klubka');
+});
+
+test('smazání produktu: řádky i složení pryč, historie výdejů zůstane, položky netknuté', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const other = ctx.b.call('productCreate', { name: 'Oči', lines: [{ item: ctx.eyes.id, qty: '4' }] }).product;
+  ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  const r = ctx.b.call('productDelete', { id: p.id });
+  assert.equal(r.ok, true);
+  assert.equal(r.deletedProduct, p.id);
+  assert.equal(ctx.b.sheet('Produkty').table().length, 1);
+  assert.equal(ctx.b.sheet('Složení').table().length, 1);
+  assert.equal(ctx.b.sheet('Složení').table()[0]['ID produktu'], other.id);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table().length, 1);
+  assert.equal(ctx.b.call('productDelete', { id: p.id }).ok, false);
+  assert.equal(items(ctx.b).find((i) => i.id === ctx.eyes.id).stav, 18);
+});
+
+test('fotky produktu: max. 5, přidání a odebrání', () => {
+  const ctx = setupProducts();
+  const lines = [{ item: ctx.eyes.id, qty: '1' }];
+  const six = ctx.b.call('productCreate', { name: 'x', lines, photosAdd: [PHOTO, PHOTO, PHOTO, PHOTO, PHOTO, PHOTO] });
+  assert.equal(six.ok, false);
+  assert.equal(ctx.b.sheet('Produkty').table().length, 0);
+  const p = ctx.b.call('productCreate', { name: 'x', lines, photosAdd: [PHOTO, PHOTO] }).product;
+  assert.equal(p.fotky.length, 2);
+  const more = ctx.b.call('productUpdate', { id: p.id, name: 'x', lines, photosAdd: [PHOTO, PHOTO, PHOTO, PHOTO] });
+  assert.equal(more.ok, false, 'celkem 6');
+  const swapped = ctx.b.call('productUpdate', { id: p.id, name: 'x', lines, photosAdd: [PHOTO], photosRemove: [p.fotky[0]] });
+  assert.equal(swapped.ok, true, JSON.stringify(swapped));
+  assert.equal(swapped.product.fotky.length, 2);
+  assert.ok(!swapped.product.fotky.includes(p.fotky[0]));
+  assert.equal(ctx.b.call('productDelete', { id: p.id }).ok, true);
+});
+
+test('hodinová sazba v nastavení: ověření a uložení', () => {
+  const { b } = setupProducts();
+  assert.equal(b.call('settingsSet', { rate: '180,5' }).settings.rate, 180.5);
+  assert.equal(b.call('state').state.settings.rate, 180.5);
+  assert.equal(b.call('settingsSet', { rate: '-1' }).ok, false);
+  assert.equal(b.call('settingsSet', { rate: 'abc' }).ok, false);
+});
+
+test('opakované odeslání vyskladnění (stejné rid) neodečte zásoby dvakrát', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const req = { action: 'productIssue', id: p.id, pieces: '1', rid: 'rid-test-0001' };
+  assert.equal(ctx.b.call(req.action, req).ok, true);
+  assert.equal(ctx.b.call(req.action, req).ok, true);
+  assert.equal(items(ctx.b).find((i) => i.id === ctx.eyes.id).stav, 18);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table().length, 1);
+});
+
+test('produkty vyžadují přihlášení', () => {
+  const ctx = setupProducts();
+  const r = ctx.b.raw({ action: 'productCreate', token: 'neplatny', name: 'x', lines: [] });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'AUTH');
+});

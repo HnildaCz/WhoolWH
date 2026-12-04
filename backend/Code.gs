@@ -12,7 +12,8 @@ const PIN = 'ZMEN-MA-NA-VLASTNI-HESLO'; // heslo pro přihlášení (min. 8 znak
 
 const SH = {
   ITEMS: 'Položky', CATS: 'Kategorie', FIELDS: 'Pole', LISTS: 'Číselníky',
-  BATCHES: 'Dávky', LOG: 'Pohyby', SETTINGS: 'Nastavení'
+  BATCHES: 'Dávky', LOG: 'Pohyby', SETTINGS: 'Nastavení',
+  PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů'
 };
 const FIXED_KEYS = ['id', 'cat', 'ean', 'stav', 'min', 'foto', 'g', 'm', 'created', 'updated'];
 const CAT_HEADERS = ['Klíč', 'Název', 'Jednotka', 'Pořadí', 'Aktivní'];
@@ -21,6 +22,12 @@ const LIST_HEADERS = ['Seznam', 'Hodnota', 'Pořadí'];
 const BATCH_HEADERS = ['ID dávky', 'ID položky', 'Datum', 'Množství původně', 'Množství zbývá', 'Cena za jednotku s DPH', 'Cena celkem s DPH', 'Dodavatel', 'Poznámka'];
 const LOG_HEADERS = ['Čas', 'ID položky', 'Kategorie', 'Popis položky', 'Akce', 'Změna', 'Nový stav', 'Jednotka', 'Cena/jedn.', 'Cena celkem', 'Spotřebované dávky', 'Poznámka'];
 const SETTINGS_HEADERS = ['Klíč', 'Hodnota'];
+const PRODUCT_HEADERS = ['ID', 'Název', 'Poznámka', 'Hodiny práce', 'Hodinová sazba (přepsaná)', 'Fotky', 'Vytvořeno', 'Upraveno'];
+const RECIPE_HEADERS = ['ID produktu', 'ID položky', 'Množství', 'Jednotka'];
+const VERSION_HEADERS = ['Čas', 'ID produktu', 'Verze', 'Změna', 'Data'];
+const PISSUE_HEADERS = ['ID výdeje', 'Čas', 'ID produktu', 'Název', 'Kusů', 'Materiál/ks', 'Práce/ks', 'Náklady/ks', 'Náklady celkem', 'Prodejní cena/ks', 'Prodejní cena celkem', 'Stav', 'Detail'];
+const RATE_KEY = 'Hodinová sazba';
+const MAX_PRODUCT_PHOTOS = 5;
 
 const FOLDER_NAME = 'Sklad vlny - fotky';
 const PROP_FOLDER = 'FOTO_FOLDER_ID';
@@ -53,6 +60,11 @@ function setup() {
   makeSheet_(SH.BATCHES, BATCH_HEADERS, [], [1, 2, 3, 8, 9]);
   makeSheet_(SH.LOG, LOG_HEADERS, [], [1, 2, 3, 4, 5, 8, 11, 12]);
   makeSheet_(SH.SETTINGS, SETTINGS_HEADERS, [['Měna', 'Kč'], ['Ceny', 's DPH']], [1, 2]);
+  makeSheet_(SH.PRODUCTS, PRODUCT_HEADERS, [], [1, 2, 3, 6, 7, 8]);
+  makeSheet_(SH.RECIPE, RECIPE_HEADERS, [], [1, 2, 4]);
+  makeSheet_(SH.VERSIONS, VERSION_HEADERS, [], [1, 2, 4, 5]);
+  makeSheet_(SH.PISSUES, PISSUE_HEADERS, [], [1, 2, 3, 4, 12, 13]);
+  ensureRateSetting_();
 
   // Položky: pevné sloupce + sloupce polí
   let items = ss.getSheetByName(SH.ITEMS);
@@ -152,6 +164,13 @@ function dispatch_(req) {
     case 'fieldEdit': return fieldEdit_(req);
     case 'listAdd': return listAdd_(req);
     case 'listRemove': return listRemove_(req);
+    case 'productCreate': return productCreate_(req);
+    case 'productUpdate': return productUpdate_(req);
+    case 'productDelete': return productDelete_(req);
+    case 'productIssue': return productIssue_(req);
+    case 'productUndo': return productUndo_(req);
+    case 'productHistory': return productHistory_(req);
+    case 'settingsSet': return settingsSet_(req);
     default: throw new Error('Neznámá akce: ' + req.action);
   }
 }
@@ -227,9 +246,11 @@ let _tz = null;
 let _cfg = null;      // kategorie, pole a seznamy (načtou se jednou za požadavek)
 let _items = null;    // položky (cache za požadavek, maže se při zápisu)
 let _batches = null;  // dávky (cache za požadavek)
+let _prods = null;    // produkty (cache za požadavek)
+let _lp = null;       // ceny posledních dávek (cache za požadavek)
 let _struct = false;  // záhlaví listu Položky už bylo zkontrolováno
 
-function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _struct = false; }
+function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _prods = null; _lp = null; _struct = false; }
 
 function cfg_() {
   if (!_cfg) _cfg = { cats: readCategoriesRaw_(), fields: readFieldsRaw_(), lists: readListsRaw_() };
@@ -460,7 +481,8 @@ function findItem_(id) {
 
 function publicItem_(it) {
   const t = Core.totals(it);
-  return { id: it.id, cat: it.cat, ean: it.ean, stav: it.stav, min: it.min, foto: it.foto, vals: it.vals, created: it.created, updated: it.updated, g: t.g, m: t.m };
+  const lp = lastPrices_()[it.id];
+  return { id: it.id, cat: it.cat, ean: it.ean, stav: it.stav, min: it.min, foto: it.foto, vals: it.vals, created: it.created, updated: it.updated, g: t.g, m: t.m, lastPrice: lp === undefined ? '' : lp };
 }
 
 // zapíše položku do řádku (zachová sloupce, které apka nezná)
@@ -515,6 +537,22 @@ function readBatches_() {
     };
   }).filter(function (b) { return b.id !== ''; });
   return _batches;
+}
+
+// cena za jednotku z poslední dávky každé položky (i vyčerpané), pro výpočet ceny při stavu 0
+function lastPrices_() {
+  const all = readBatches_();
+  if (_lp && _lp.src === all) return _lp.map;
+  const best = {};
+  all.forEach(function (x) {
+    if (x.unitPrice === '') return;
+    const cur = best[x.item];
+    if (!cur || x.date > cur.date || (x.date === cur.date && Core.idNumber(x.id) > Core.idNumber(cur.id))) best[x.item] = x;
+  });
+  const map = {};
+  Object.keys(best).forEach(function (k) { map[k] = best[k].unitPrice; });
+  _lp = { src: all, map: map };
+  return map;
 }
 
 function publicBatch_(b) {
@@ -590,7 +628,9 @@ function getState_() {
     fields: fields.map(function (x) { return { cat: x.cat, key: x.key, name: x.name, type: x.type, list: x.list, unit: x.unit, required: x.required, def: x.def, order: x.order, visible: x.visible }; }),
     lists: readLists_(),
     items: readItems_().map(publicItem_),
-    batches: readBatches_().filter(function (b) { return b.left > 0; }).map(publicBatch_)
+    batches: readBatches_().filter(function (b) { return b.left > 0; }).map(publicBatch_),
+    products: readProducts_().map(publicProduct_),
+    settings: { rate: readRate_() }
   };
 }
 
@@ -675,6 +715,12 @@ function itemDelete_(req) {
     return Object.assign({ ok: true }, itemOut_(it.id));
   }
   if (req.mode !== 'delete') throw new Error('Neplatný způsob smazání.');
+  const using = readProducts_().filter(function (p) {
+    return p.lines.some(function (l) { return l.item === it.id; });
+  });
+  if (using.length) {
+    throw new Error('Položka je použita v produktu: ' + using.slice(0, 3).map(function (p) { return p.id + ' ' + p.name; }).join(', ') + (using.length > 3 ? ' a dalších' : '') + '. Nejdřív ji odeber ze složení, nebo ji jen vyskladni.');
+  }
   log_(it, 'smazání', -it.stav, 0, cat.unit, '', '', null, '');
   sheet_(SH.ITEMS).deleteRow(it.row);
   _items = null;
@@ -718,7 +764,7 @@ function consumeFifo_(it, qty) {
   return { consumed: r.consumed, total: priced ? Core.round2(total) : '' };
 }
 
-function applyIssue_(it, cat, qty, note, noteExtra) {
+function applyIssue_(it, cat, qty, note, noteExtra, action, detailExtra) {
   if (it.stav - qty < -Core.EPS) throw new Error('Skladem je jen ' + Core.fmt(it.stav, 3) + '.');
   const r = consumeFifo_(it, qty);
   it.stav = Core.round6(it.stav - qty);
@@ -726,7 +772,7 @@ function applyIssue_(it, cat, qty, note, noteExtra) {
   it.updated = now_();
   writeItem_(it, false);
   const unitPrice = r.total === '' ? '' : Core.round6(r.total / qty);
-  return log_(it, 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, { consumed: r.consumed }, [note, noteExtra].filter(Boolean).join(' · '));
+  return log_(it, action || 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, Object.assign({ consumed: r.consumed }, detailExtra || {}), [note, noteExtra].filter(Boolean).join(' · '));
 }
 
 function issue_(req) {
@@ -735,8 +781,8 @@ function issue_(req) {
   const cat = categoryOrFail_(it.cat);
   const q = Core.toStockQty(it, cat.unit, req.qty, req.unit);
   if (q.error) throw new Error(q.error);
-  const asG = cat.unit === 'ks' && Core.str(req.unit) === 'g';
-  applyIssue_(it, cat, q.qty, '', asG ? 'zadáno v g: ' + Core.fmt(Core.parseNumber(req.qty), 3) : '');
+  const asU = cat.unit === 'ks' && (Core.str(req.unit) === 'g' || Core.str(req.unit) === 'm') ? Core.str(req.unit) : '';
+  applyIssue_(it, cat, q.qty, '', asU ? 'zadáno v ' + asU + ': ' + Core.fmt(Core.parseNumber(req.qty), 3) : '');
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
@@ -772,9 +818,10 @@ function undo_(req) {
   const it = findItem_(req.id);
   if (!it) throw new Error('Položka neexistuje.');
   const cat = categoryOrFail_(it.cat);
-  const rows = readLog_().filter(function (x) { return x.item === it.id && UNDOABLE.indexOf(x.action) >= 0; });
+  const rows = readLog_().filter(function (x) { return x.item === it.id && (UNDOABLE.indexOf(x.action) >= 0 || x.action === PRODUCT_ISSUE_ACTION); });
   const last = rows[rows.length - 1];
   if (!last) throw new Error('Není co vracet.');
+  if (last.action === PRODUCT_ISSUE_ACTION) throw new Error('Poslední operací je výdej produktu. Vrať ho v detailu produktu.');
   let detail = {};
   try { detail = JSON.parse(last.detail || '{}'); } catch (e) { detail = {}; }
   const batches = itemBatches_(it.id);
@@ -808,6 +855,284 @@ function undo_(req) {
   sheet_(SH.LOG).getRange(last.row, 5).setValue(last.action + ' (vráceno)');
   log_(it, 'vrácení', Core.round6(-last.change), it.stav, cat.unit, '', '', null, 'vráceno: ' + last.action);
   return Object.assign({ ok: true }, itemOut_(it.id));
+}
+
+// ---------- produkty (krok 2) ----------
+
+const PRODUCT_ISSUE_ACTION = 'výdej produktu';
+
+function unitsMap_() {
+  const m = {};
+  readCategories_().forEach(function (c) { m[c.key] = c.unit; });
+  return m;
+}
+
+function itemsById_() {
+  const m = {};
+  readItems_().forEach(function (it) { m[it.id] = it; });
+  return m;
+}
+
+function batchesByItem_() {
+  const m = {};
+  readBatches_().forEach(function (b) {
+    if (b.left > 0) (m[b.item] = m[b.item] || []).push(b);
+  });
+  return m;
+}
+
+function ensureRateSetting_() {
+  const sh = sheet_(SH.SETTINGS);
+  const rows = readRows_(SH.SETTINGS, 2);
+  if (!rows.some(function (r) { return str_(r[0]) === RATE_KEY; })) sh.appendRow([RATE_KEY, 0]);
+}
+
+function readRate_() {
+  const rows = readRows_(SH.SETTINGS, 2);
+  for (let i = 0; i < rows.length; i++) {
+    if (str_(rows[i][0]) === RATE_KEY) { const n = Number(rows[i][1]); return isNaN(n) ? 0 : n; }
+  }
+  return 0;
+}
+
+function settingsSet_(req) {
+  const n = Core.parseNumber(req.rate);
+  if (isNaN(n) || n < 0 || n > 1e6) throw new Error('Hodinová sazba musí být číslo od 0.');
+  const sh = sheet_(SH.SETTINGS);
+  const rows = readRows_(SH.SETTINGS, 2);
+  let done = false;
+  for (let i = 0; i < rows.length; i++) {
+    if (str_(rows[i][0]) === RATE_KEY) { sh.getRange(i + 2, 2).setValue(Core.round2(n)); done = true; break; }
+  }
+  if (!done) sh.appendRow([RATE_KEY, Core.round2(n)]);
+  return { ok: true, settings: { rate: Core.round2(n) } };
+}
+
+function readProducts_() {
+  if (_prods) return _prods;
+  const byProd = {};
+  readRows_(SH.RECIPE, 4).forEach(function (r, i) {
+    const pid = str_(r[0]);
+    if (!pid) return;
+    (byProd[pid] = byProd[pid] || []).push({ item: str_(r[1]), qty: Number(r[2]) || 0, unit: str_(r[3]) || 'ks', row: i + 2 });
+  });
+  _prods = readRows_(SH.PRODUCTS, 8).map(function (r, i) {
+    const lines = byProd[str_(r[0])] || [];
+    return {
+      row: i + 2, id: str_(r[0]), name: str_(r[1]), note: str_(r[2]), hours: Number(r[3]) || 0,
+      rate: r[4] === '' || r[4] === null ? null : Number(r[4]),
+      fotky: str_(r[5]).split(',').map(function (x) { return x.trim(); }).filter(Boolean),
+      created: str_(r[6]), updated: str_(r[7]),
+      lines: lines.map(function (l) { return { item: l.item, qty: l.qty, unit: l.unit }; }),
+      lineRows: lines.map(function (l) { return l.row; })
+    };
+  }).filter(function (p) { return p.id !== ''; });
+  return _prods;
+}
+
+function publicProduct_(p) {
+  return { id: p.id, name: p.name, note: p.note, hours: p.hours, rate: p.rate, fotky: p.fotky, lines: p.lines, created: p.created, updated: p.updated };
+}
+
+function findProduct_(id) {
+  const t = Core.str(id);
+  return t ? (readProducts_().filter(function (p) { return p.id === t; })[0] || null) : null;
+}
+
+// zapíše produkt (řádek v Produkty) a nahradí jeho složení
+function writeProduct_(p, isNew) {
+  const sh = sheet_(SH.PRODUCTS);
+  const row = [p.id, p.name, p.note, p.hours, p.rate === null ? '' : p.rate, p.fotky.join(','), p.created, p.updated];
+  if (isNew) sh.appendRow(row);
+  else sh.getRange(p.row, 1, 1, row.length).setValues([row]);
+  const rec = sheet_(SH.RECIPE);
+  if (!isNew) {
+    (p.lineRows || []).slice().sort(function (a, b) { return b - a; }).forEach(function (r) { rec.deleteRow(r); });
+  }
+  p.lines.forEach(function (l) { rec.appendRow([p.id, l.item, l.qty, l.unit]); });
+  _prods = null;
+}
+
+function prepareProduct_(req, excludeId) {
+  const byId = itemsById_();
+  const units = unitsMap_();
+  const v = Core.validateProduct(req, byId, units);
+  if (v.errors.length) throw new Error(v.errors.join(' '));
+  const dup = Core.findProductDuplicate(readProducts_(), byId, units, v.product, excludeId);
+  if (dup) throw fail_('DUP', 'Produkt se stejným složením už existuje: ' + dup.id + ' ' + dup.name + '.', { dup: { type: 'product', id: dup.id } });
+  return v.product;
+}
+
+function linesKey_(lines) {
+  return lines.map(function (l) { return l.item + '|' + Core.round6(l.qty) + '|' + l.unit; }).sort().join(';');
+}
+
+function appendVersion_(p, change) {
+  const sh = sheet_(SH.VERSIONS);
+  const n = readRows_(SH.VERSIONS, 2).filter(function (r) { return str_(r[1]) === p.id; }).length + 1;
+  const data = { name: p.name, note: p.note, hours: p.hours, rate: p.rate, lines: p.lines };
+  sh.appendRow([now_(), p.id, n, change, JSON.stringify(data)]);
+}
+
+function savePhotos_(p, adds, removes) {
+  const rem = Array.isArray(removes) ? removes : [];
+  rem.forEach(function (id) {
+    if (p.fotky.indexOf(id) >= 0) { trashPhoto_(id); p.fotky = p.fotky.filter(function (x) { return x !== id; }); }
+  });
+  const add = Array.isArray(adds) ? adds : [];
+  if (p.fotky.length + add.length > MAX_PRODUCT_PHOTOS) throw new Error('Produkt může mít nejvýš ' + MAX_PRODUCT_PHOTOS + ' fotek.');
+  add.forEach(function (d) { p.fotky.push(savePhoto_(d, p.id)); });
+}
+
+function productCreate_(req) {
+  const norm = prepareProduct_(req, '');
+  const ids = readProducts_().map(function (x) { return x.id; });
+  const ts = now_();
+  const p = { row: 0, id: allocId_('PR', ids), name: norm.name, note: norm.note, hours: norm.hours, rate: norm.rate, fotky: [], created: ts, updated: ts, lines: norm.lines, lineRows: [] };
+  if (Array.isArray(req.photosAdd) && req.photosAdd.length > MAX_PRODUCT_PHOTOS) throw new Error('Produkt může mít nejvýš ' + MAX_PRODUCT_PHOTOS + ' fotek.');
+  savePhotos_(p, req.photosAdd, []);
+  writeProduct_(p, true);
+  appendVersion_(p, 'vytvořeno');
+  return { ok: true, product: publicProduct_(findProduct_(p.id)) };
+}
+
+function productUpdate_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const norm = prepareProduct_(req, p.id);
+  const changed = [];
+  if (norm.name !== p.name) changed.push('název');
+  if (norm.note !== p.note) changed.push('poznámka');
+  if (norm.hours !== p.hours) changed.push('hodiny');
+  if ((norm.rate === null ? '' : norm.rate) !== (p.rate === null ? '' : p.rate)) changed.push('sazba');
+  if (linesKey_(norm.lines) !== linesKey_(p.lines)) changed.push('složení');
+  const photoCount = p.fotky.length + (Array.isArray(req.photosAdd) ? req.photosAdd.length : 0);
+  if (photoCount > MAX_PRODUCT_PHOTOS + (Array.isArray(req.photosRemove) ? req.photosRemove.length : 0)) throw new Error('Produkt může mít nejvýš ' + MAX_PRODUCT_PHOTOS + ' fotek.');
+  savePhotos_(p, req.photosAdd, req.photosRemove);
+  p.name = norm.name; p.note = norm.note; p.hours = norm.hours; p.rate = norm.rate; p.lines = norm.lines;
+  p.updated = now_();
+  writeProduct_(p, false);
+  if (changed.length) appendVersion_(p, 'změněno: ' + changed.join(', '));
+  return { ok: true, product: publicProduct_(findProduct_(p.id)) };
+}
+
+function productDelete_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const rec = sheet_(SH.RECIPE);
+  p.lineRows.slice().sort(function (a, b) { return b - a; }).forEach(function (r) { rec.deleteRow(r); });
+  sheet_(SH.PRODUCTS).deleteRow(p.row);
+  _prods = null;
+  p.fotky.forEach(trashPhoto_);
+  return { ok: true, deletedProduct: p.id };
+}
+
+function readProductIssues_() {
+  return readRows_(SH.PISSUES, 13).map(function (r, i) {
+    return {
+      row: i + 2, id: str_(r[0]), time: str_(r[1]), product: str_(r[2]), name: str_(r[3]), pieces: Number(r[4]) || 0,
+      material: r[5] === '' ? '' : Number(r[5]), labor: r[6] === '' ? '' : Number(r[6]), cost: r[7] === '' ? '' : Number(r[7]),
+      costTotal: r[8] === '' ? '' : Number(r[8]), price: r[9] === '' ? '' : Number(r[9]), priceTotal: r[10] === '' ? '' : Number(r[10]),
+      status: str_(r[11]), detail: str_(r[12])
+    };
+  }).filter(function (x) { return x.id !== ''; });
+}
+
+// změněné položky a jejich dávky (pro odpověď po výdeji / vrácení produktu)
+function itemsOut_(ids) {
+  const out = { items: [], batches: [] };
+  ids.forEach(function (id) {
+    const o = itemOut_(id);
+    if (o.item) { out.items.push(o.item); out.batches = out.batches.concat(o.batches); }
+  });
+  return out;
+}
+
+function productIssue_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const pc = Core.validatePieces(req.pieces);
+  if (pc.error) throw new Error(pc.error);
+  const sp = Core.validateSalePrice(req.price);
+  if (sp.error) throw new Error(sp.error);
+  const byId = itemsById_();
+  const units = unitsMap_();
+  const needs = Core.productNeeds(p, byId, units, pc.pieces);
+  if (needs.unresolved.length) throw new Error('Ve složení je položka, kterou nelze přepočítat nebo už neexistuje: ' + needs.unresolved.join(', ') + '. Uprav složení produktu.');
+  if (needs.missing.length) {
+    throw fail_('MISSING', 'Na skladě nestačí: ' + needs.missing.map(function (m) {
+      const it = byId[m.item];
+      const cat = readCategories_().filter(function (c) { return c.key === it.cat; })[0];
+      return Core.describe(it, readCategories_(), readFields_()) + ' (chybí ' + Core.fmt(m.missing, 3) + ' ' + (cat ? cat.unit : '') + ')';
+    }).join('; ') + '.', { missing: needs.missing });
+  }
+  const rate = readRate_();
+  const cost = Core.productCost(p, byId, batchesByItem_(), units, rate);
+  const id = allocId_('VP', readProductIssues_().map(function (x) { return x.id; }));
+  const note = id + ' ' + p.id + ' ' + p.name + ' ×' + pc.pieces;
+  needs.needs.forEach(function (n) {
+    const it = findItem_(n.item);
+    applyIssue_(it, categoryOrFail_(it.cat), n.need, note, '', PRODUCT_ISSUE_ACTION, { vydej: id });
+  });
+  const perPiece = cost.total;
+  const detail = { complete: cost.complete, rate: cost.rate, lines: cost.lines.map(function (l) { return { item: l.item, qty: l.qty, unit: l.unit, cost: l.cost }; }) };
+  sheet_(SH.PISSUES).appendRow([
+    id, now_(), p.id, p.name, pc.pieces, cost.material, cost.labor, perPiece, Core.round2(perPiece * pc.pieces),
+    sp.price, sp.price === '' ? '' : Core.round2(sp.price * pc.pieces), '', JSON.stringify(detail)
+  ]);
+  const out = itemsOut_(needs.needs.map(function (n) { return n.item; }));
+  return Object.assign({ ok: true, issue: id }, out);
+}
+
+function productUndo_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const issues = readProductIssues_().filter(function (x) { return x.product === p.id && x.status === ''; });
+  const last = issues[issues.length - 1];
+  if (!last) throw new Error('Není co vracet.');
+  const rows = readLog_().filter(function (x) {
+    if (x.action !== PRODUCT_ISSUE_ACTION) return false;
+    try { return JSON.parse(x.detail || '{}').vydej === last.id; } catch (e) { return false; }
+  });
+  if (!rows.length) throw new Error('Záznamy výdeje se nenašly, vrácení nejde provést.');
+  // nejdřív kontrola všeho, potom změny
+  rows.forEach(function (x) {
+    const it = findItem_(x.item);
+    if (!it) throw new Error('Položka ' + x.item + ' už neexistuje, vrácení nejde provést.');
+    JSON.parse(x.detail).consumed.forEach(function (c) {
+      if (!readBatches_().some(function (b) { return b.id === c.id; })) throw new Error('Dávka ' + c.id + ' už neexistuje, vrácení nejde provést.');
+    });
+  });
+  const touched = [];
+  rows.forEach(function (x) {
+    const it = findItem_(x.item);
+    const cat = categoryOrFail_(it.cat);
+    let back = 0;
+    JSON.parse(x.detail).consumed.forEach(function (c) {
+      const b = readBatches_().filter(function (y) { return y.id === c.id; })[0];
+      setBatchLeft_(b, b.left + c.q);
+      back += c.q;
+    });
+    it.stav = Core.round6(it.stav + back);
+    it.updated = now_();
+    writeItem_(it, false);
+    sheet_(SH.LOG).getRange(x.row, 5).setValue(x.action + ' (vráceno)');
+    log_(it, 'vrácení', Core.round6(back), it.stav, cat.unit, '', '', null, 'vráceno: ' + last.id + ' ' + p.name);
+    touched.push(it.id);
+  });
+  sheet_(SH.PISSUES).getRange(last.row, 12).setValue('vráceno');
+  return Object.assign({ ok: true, issue: last.id }, itemsOut_(touched));
+}
+
+function productHistory_(req) {
+  const id = Core.str(req.id);
+  const issues = readProductIssues_().filter(function (x) { return !id || x.product === id; }).reverse().map(function (x) { delete x.row; delete x.detail; return x; });
+  const versions = readRows_(SH.VERSIONS, 5).filter(function (r) { return !id || str_(r[1]) === id; }).map(function (r) {
+    let data = null;
+    try { data = JSON.parse(str_(r[4])); } catch (e) { data = null; }
+    return { time: str_(r[0]), product: str_(r[1]), version: Number(r[2]) || 0, change: str_(r[3]), data: data };
+  }).reverse();
+  return { ok: true, issues: issues.slice(0, HISTORY_LIMIT), versions: versions.slice(0, HISTORY_LIMIT) };
 }
 
 // ---------- akce: struktura a seznamy ----------

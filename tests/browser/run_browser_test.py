@@ -341,6 +341,142 @@ def _(page, context, base, **k):
     page.locator('.modal').last.locator('.modal-head button').click()
 
 
+@step('krok 2: nastavení hodinové sazby a příprava materiálu')
+def _(page, **k):
+    page.click('nav button[data-screen=nastaveni]')
+    page.fill('input[aria-label="Hodinová sazba"]', '100')
+    page.click('button:has-text("Uložit sazbu")')
+    expect(page.locator('.toast', has_text='Sazba uložena')).to_be_visible()
+    page.click('nav button[data-screen=sklad]')
+    page.click('button.fab')
+    lab(page, 'Kategorie').select_option('vlna')
+    lab(page, 'Značka').select_option('Drops')
+    lab(page, 'Barva').select_option('bílá')
+    lab(page, 'Návin').fill('100')
+    lab(page, 'Hmotnost klubka').fill('50')
+    lab(page, 'Složení').fill('akryl')   # povinné pole přidané v kroku Nastavení
+    lab(page, 'Počáteční množství').fill('10')
+    lab(page, 'Cena za 1 ks').fill('40')
+    page.click('button:has-text("Vytvořit položku")')
+    expect(modal(page)).to_contain_text('10 ks')
+    page.locator('.modal').last.locator('.modal-head button').click()
+    card(page, 'kulaté').click()
+    page.click('button:has-text("＋ Naskladnit")')
+    lab(page, 'Množství').fill('20')
+    lab(page, 'Cena za 1 ks').fill('2')
+    page.locator('.modal').last.locator('button.primary:has-text("Naskladnit")').click()
+    expect(page.locator('.banner')).to_contain_text('Naskladněno 20 ks')
+    page.locator('.modal').last.locator('.modal-head button').click()
+
+
+def add_line(page, search, qty, unit=None):
+    modal(page).locator('button:has-text("＋ Přidat položku")').click()
+    modal(page).locator('input[type=search]').fill(search)
+    modal(page).locator('.card.item').first.click()
+    n = modal(page).locator('input[aria-label="Množství"]').count() - 1
+    modal(page).locator('input[aria-label="Množství"]').nth(n).fill(qty)
+    if unit:
+        modal(page).locator('select[aria-label="Jednotka"]').nth(n).select_option(unit)
+
+
+@step('krok 2: nový produkt se složením, náklady a fotkou')
+def _(page, **k):
+    page.click('nav button[data-screen=produkty]')
+    expect(page.locator('.empty')).to_contain_text('Zatím žádné produkty')
+    page.click('button.fab')
+    lab(page, 'Název').fill('Medvídek')
+    add_line(page, 'Drops', '50', 'm')
+    add_line(page, 'kulaté', '2')
+    add_line(page, 'prémiový', '1')
+    lab(page, 'Hodiny práce').fill('2')
+    modal(page).locator('input[type=file]').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
+    expect(modal(page).locator('.photos img')).to_have_count(1)
+    expect(modal(page)).to_contain_text('227 Kč')           # 0,5 ks × 40 + 2 × 2 + 1 × 3 + 2 h × 100
+    page.screenshot(path=os.path.join(OUT, '08-editor-produktu.png'))
+    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    expect(modal(page)).to_contain_text('Složení a náklady')
+    expect(modal(page)).to_contain_text('Náklady celkem')
+    expect(modal(page)).to_contain_text('227 Kč')
+    expect(modal(page)).to_contain_text('lze vyrobit: 7 ks')
+    expect(modal(page).locator('.photos img')).to_have_count(1)
+    page.screenshot(path=os.path.join(OUT, '09-detail-produktu.png'))
+
+
+@step('krok 2: klon se stejným složením je duplicita, se změnou množství projde')
+def _(page, **k):
+    modal(page).locator('button:has-text("Klonovat")').click()
+    expect(modal(page).locator('input[aria-label="Název"]')).to_have_value('Medvídek (kopie)')
+    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    expect(page.locator('.banner.err').last).to_contain_text('stejným složením')
+    expect(page.locator('.modal').last).to_contain_text('Takový produkt už existuje')
+    page.locator('.modal').last.locator('button.btn:has-text("Zavřít")').click()
+    modal(page).locator('input[aria-label="Množství"]').nth(1).fill('3')
+    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    expect(page.locator('.modal').last.locator('h2')).to_contain_text('Medvídek (kopie)')
+    page.keyboard.press('Escape')
+    expect(page.locator('.card.item')).to_have_count(2)
+
+
+@step('krok 2: vyskladnění produktu odečte materiál, nedostatek ho zablokuje, vrácení vrátí zásoby')
+def _(page, base, **k):
+    page.locator('.card.item', has_text='Medvídek').first.click()
+    modal(page).locator('button:has-text("− Vyskladnit")').click()
+    modal(page).locator('input[aria-label="Počet kusů"]').fill('99')
+    expect(modal(page).locator('.banner.err')).to_contain_text('Na skladě nestačí')
+    modal(page).locator('button.primary:has-text("Vyskladnit")').click()
+    expect(modal(page).locator('.banner.err').last).to_contain_text('nejde provést')
+    modal(page).locator('input[aria-label="Počet kusů"]').fill('2')
+    modal(page).locator('input[aria-label="Prodejní cena"]').fill('399')
+    modal(page).locator('button.primary:has-text("Vyskladnit")').click()
+    expect(page.locator('.banner')).to_contain_text('Vyskladněno 2 ks')
+    expect(modal(page)).to_contain_text('lze vyrobit: 5 ks')
+    rows = table(base, 'Výdeje produktů')
+    assert len(rows) == 1 and rows[0]['Kusů'] == 2 and rows[0]['Prodejní cena celkem'] == 798, rows
+    assert rows[0]['Náklady/ks'] == 227, rows
+    items = {r['ID']: r for r in table(base, 'Položky')}
+    assert [items['P-0002']['Stav'], items['P-0003']['Stav'], items['P-0004']['Stav']] == [16, 5, 9], items
+    modal(page).locator('.banner button:has-text("Vrátit zpět")').click()
+    page.locator('.modal').last.get_by_role('button', name='Vrátit', exact=True).click()
+    expect(page.locator('.banner')).to_contain_text('Výdej vrácen')
+    expect(modal(page)).to_contain_text('lze vyrobit: 7 ks')
+    assert table(base, 'Výdeje produktů')[0]['Stav'] == 'vráceno'
+
+
+@step('krok 2: historie produktu a ochrana položky použité v produktu')
+def _(page, **k):
+    modal(page).locator('button:has-text("Historie")').click()
+    expect(modal(page)).to_contain_text('vráceno')
+    expect(modal(page)).to_contain_text('Verze 1')
+    page.locator('.modal').last.locator('.modal-head button').click()
+    page.keyboard.press('Escape')
+    page.click('nav button[data-screen=sklad]')
+    card(page, 'kulaté').click()
+    page.click('button.btn.danger:has-text("Smazat")')
+    page.click('button:has-text("Smazat úplně")')
+    expect(page.locator('.toast.err')).to_contain_text('použita v produktu')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Escape')
+    expect(page.locator('.modal')).to_have_count(0)
+
+
+@step('krok 2: úprava produktu zapíše novou verzi a smazání ho odstraní')
+def _(page, base, **k):
+    page.click('nav button[data-screen=produkty]')
+    page.locator('.card.item', has_text='kopie').first.click()
+    modal(page).locator('button:has-text("✎ Upravit")').click()
+    lab(page, 'Hodiny práce').fill('4')
+    modal(page).locator('button.primary:has-text("Uložit změny")').click()
+    expect(page.locator('.toast', has_text='Uloženo')).to_be_visible()
+    expect(modal(page)).to_contain_text('Práce (4 h')
+    vers = table(base, 'Verze produktů')
+    assert any('hodiny' in v['Změna'] for v in vers), vers
+    modal(page).locator('button.danger:has-text("Smazat")').click()
+    page.locator('.modal').last.get_by_role('button', name='Smazat', exact=True).click()
+    expect(page.locator('.toast', has_text='Produkt smazán')).to_be_visible()
+    expect(page.locator('.card.item')).to_have_count(1)
+    page.keyboard.press('Escape')
+
+
 @step('po vypršení přihlášení (server +8 dní) apka vyžádá nové přihlášení')
 def _(page, base, **k):
     http_get(base + '/__advance?ms=%d' % (8 * 24 * 3600 * 1000))

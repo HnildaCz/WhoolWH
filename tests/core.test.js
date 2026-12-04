@@ -377,3 +377,143 @@ test('isRid', () => {
 test('slugify', () => {
   assert.equal(Core.slugify('Šňůry a lana'), 'snury_a_lana');
 });
+
+// ---------- krok 2: produkty ----------
+
+const UNITS = { vlna: 'ks', oci: 'ks', haceky: 'ks', vyplen: 'g', krabicky: 'ks', obalky: 'ks' };
+function mkItem(id, cat, vals, stav, extra) { return Object.assign({ id, cat, vals, stav, ean: '', min: '', foto: '', lastPrice: '' }, extra || {}); }
+function mkItems(list) { const m = {}; list.forEach((i) => { m[i.id] = i; }); return m; }
+const WOOL = mkItem('P-0001', 'vlna', { znacka: 'Drops', barva: 'bílá', navin: 60, hmotnost: 50 }, 10);
+const EYES = mkItem('P-0002', 'oci', { barva: 'černá', velikost: 10, tvar: 'kulaté' }, 20);
+const FILL = mkItem('P-0003', 'vyplen', {}, 500);
+const HOOK = mkItem('P-0004', 'haceky', { velikost: 2.5, typ: 'basic' }, 3);
+const ITEMS = mkItems([WOOL, EYES, FILL, HOOK]);
+
+test('toStockQty: metry vlny se přepočítají přes návin', () => {
+  assert.deepEqual(Core.toStockQty(WOOL, 'ks', '30', 'm'), { qty: 0.5 });
+  assert.deepEqual(Core.toStockQty(WOOL, 'ks', '15,5', 'm'), { qty: Core.round6(15.5 / 60) });
+  assert.ok(Core.toStockQty(EYES, 'ks', '3', 'm').error);
+  assert.ok(Core.toStockQty(mkItem('x', 'vlna', { hmotnost: 50 }, 1), 'ks', '3', 'm').error, 'bez návinu');
+  assert.ok(Core.toStockQty(WOOL, 'ks', '0', 'm').error);
+});
+
+test('recipeQty: vlna smí být desetinně v ks, ostatní ks jen celé', () => {
+  assert.deepEqual(Core.recipeQty(WOOL, 'ks', '0,5', 'ks'), { qty: 0.5 });
+  assert.deepEqual(Core.recipeQty(WOOL, 'ks', '25', 'g'), { qty: 0.5 });
+  assert.deepEqual(Core.recipeQty(WOOL, 'ks', '30', 'm'), { qty: 0.5 });
+  assert.ok(Core.recipeQty(EYES, 'ks', '1,5', 'ks').error);
+  assert.deepEqual(Core.recipeQty(EYES, 'ks', '2', 'ks'), { qty: 2 });
+  assert.deepEqual(Core.recipeQty(FILL, 'g', '30', 'g'), { qty: 30 });
+  assert.ok(Core.recipeQty(WOOL, 'ks', '-1', 'ks').error);
+});
+
+test('validateProduct: povinné údaje a normalizace', () => {
+  const ok = Core.validateProduct({ name: ' Medvídek ', note: 'x', hours: '2,5', rate: '', lines: [{ item: 'P-0001', qty: '30', unit: 'm' }, { item: 'P-0002', qty: '2', unit: 'ks' }] }, ITEMS, UNITS);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(ok.product.name, 'Medvídek');
+  assert.equal(ok.product.hours, 2.5);
+  assert.equal(ok.product.rate, null);
+  assert.deepEqual(ok.product.lines[0], { item: 'P-0001', qty: 30, unit: 'm' });
+
+  const bad = Core.validateProduct({ name: '', hours: 'abc', rate: '-1', lines: [] }, ITEMS, UNITS);
+  assert.ok(bad.errors.length >= 4);
+
+  const dup = Core.validateProduct({ name: 'a', lines: [{ item: 'P-0002', qty: 1 }, { item: 'P-0002', qty: 2 }] }, ITEMS, UNITS);
+  assert.ok(dup.errors.some((e) => /dvakrát/.test(e)));
+
+  const missing = Core.validateProduct({ name: 'a', lines: [{ item: 'P-9999', qty: 1 }] }, ITEMS, UNITS);
+  assert.ok(missing.errors.some((e) => /neexistuje/.test(e)));
+
+  const long = Core.validateProduct({ name: 'x'.repeat(101), note: 'y'.repeat(501), lines: [{ item: 'P-0002', qty: 1 }] }, ITEMS, UNITS);
+  assert.equal(long.errors.length, 2);
+});
+
+test('productCost: průměr dávek skladem, poslední cena při stavu 0, práce a neúplnost', () => {
+  const product = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0002', qty: 2, unit: 'ks' }, { item: 'P-0003', qty: 100, unit: 'g' }], hours: 2, rate: null };
+  const batches = {
+    'P-0001': [{ left: 2, unitPrice: 40 }, { left: 2, unitPrice: 60 }],  // průměr 50
+    'P-0002': [{ left: 20, unitPrice: 3 }],
+    'P-0003': [{ left: 500, unitPrice: 0.1 }]
+  };
+  const c = Core.productCost(product, ITEMS, batches, UNITS, 150);
+  assert.equal(c.lines[0].stockQty, 0.5);
+  assert.equal(c.lines[0].cost, 25);        // 0,5 ks × 50
+  assert.equal(c.lines[1].cost, 6);
+  assert.equal(c.lines[2].cost, 10);
+  assert.equal(c.material, 41);
+  assert.equal(c.labor, 300);
+  assert.equal(c.total, 341);
+  assert.equal(c.complete, true);
+
+  // přepsaná sazba
+  assert.equal(Core.productCost(Object.assign({}, product, { rate: 100 }), ITEMS, batches, UNITS, 150).labor, 200);
+  // sazba 0 je platné přepsání
+  assert.equal(Core.productCost(Object.assign({}, product, { rate: 0 }), ITEMS, batches, UNITS, 150).labor, 0);
+
+  // stav 0: použije se cena poslední dávky
+  const empty = mkItems([Object.assign({}, WOOL, { stav: 0, lastPrice: 70 }), EYES, FILL, HOOK]);
+  const c2 = Core.productCost(product, empty, Object.assign({}, batches, { 'P-0001': [] }), UNITS, 150);
+  assert.equal(c2.lines[0].unitPrice, 70);
+  assert.equal(c2.lines[0].cost, 35);
+  assert.equal(c2.complete, true);
+
+  // nikdy cena: řádek bez ceny, součet neúplný
+  const c3 = Core.productCost(product, ITEMS, Object.assign({}, batches, { 'P-0002': [] }), UNITS, 150);
+  assert.equal(c3.lines[1].cost, null);
+  assert.equal(c3.complete, false);
+  assert.equal(c3.material, 35);
+});
+
+test('změna návinu vlny nemění zadané množství, jen přepočet', () => {
+  const product = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }] };
+  assert.equal(Core.lineStockQty(product.lines[0], ITEMS, UNITS), 0.5);
+  const longer = mkItems([Object.assign({}, WOOL, { vals: Object.assign({}, WOOL.vals, { navin: 100 }) })]);
+  assert.equal(Core.lineStockQty(product.lines[0], longer, UNITS), 0.3);
+  assert.equal(product.lines[0].qty, 30);
+  // v klubkách zůstává
+  assert.equal(Core.lineStockQty({ item: 'P-0001', qty: 0.5, unit: 'ks' }, longer, UNITS), 0.5);
+});
+
+test('producible a productNeeds', () => {
+  const product = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0002', qty: 2, unit: 'ks' }, { item: 'P-0004', qty: 1, unit: 'ks' }] };
+  // vlna: 10 ks / 0,5 = 20; oči 20/2 = 10; háček 3/1 = 3
+  assert.equal(Core.producible(product, ITEMS, UNITS), 3);
+  assert.equal(Core.producible({ lines: [] }, ITEMS, UNITS), 0);
+  assert.equal(Core.producible({ lines: [{ item: 'P-9999', qty: 1, unit: 'ks' }] }, ITEMS, UNITS), 0);
+
+  const n = Core.productNeeds(product, ITEMS, UNITS, 5);
+  assert.equal(n.missing.length, 1);
+  assert.deepEqual(n.missing[0], { item: 'P-0004', need: 5, have: 3, missing: 2 });
+  assert.deepEqual(n.needs.map((x) => x.need), [2.5, 10, 5]);
+  assert.equal(Core.productNeeds(product, ITEMS, UNITS, 3).missing.length, 0);
+
+  const bad = Core.productNeeds({ lines: [{ item: 'P-9999', qty: 1, unit: 'ks' }] }, ITEMS, UNITS, 1);
+  assert.deepEqual(bad.unresolved, ['P-9999']);
+});
+
+test('duplicity produktů: stejné položky a stejná množství', () => {
+  const a = { id: 'PR-0001', lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0002', qty: 2, unit: 'ks' }] };
+  // stejné množství jinak zadané (30 m = 25 g = 0,5 ks) i v jiném pořadí
+  const same = { lines: [{ item: 'P-0002', qty: 2, unit: 'ks' }, { item: 'P-0001', qty: 25, unit: 'g' }] };
+  assert.equal(Core.findProductDuplicate([a], ITEMS, UNITS, same, null).id, 'PR-0001');
+  // jiné množství
+  const other = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0002', qty: 3, unit: 'ks' }] };
+  assert.equal(Core.findProductDuplicate([a], ITEMS, UNITS, other, null), null);
+  // jiná položka
+  const other2 = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0004', qty: 2, unit: 'ks' }] };
+  assert.equal(Core.findProductDuplicate([a], ITEMS, UNITS, other2, null), null);
+  // úprava sama sebe není duplicita
+  assert.equal(Core.findProductDuplicate([a], ITEMS, UNITS, a, 'PR-0001'), null);
+});
+
+test('validatePieces a validateSalePrice', () => {
+  assert.deepEqual(Core.validatePieces('3'), { pieces: 3 });
+  assert.ok(Core.validatePieces('0').error);
+  assert.ok(Core.validatePieces('1,5').error);
+  assert.ok(Core.validatePieces('').error);
+  assert.deepEqual(Core.validateSalePrice(''), { price: '' });
+  assert.deepEqual(Core.validateSalePrice('199,5'), { price: 199.5 });
+  assert.deepEqual(Core.validateSalePrice('0'), { price: 0 });
+  assert.ok(Core.validateSalePrice('-5').error);
+  assert.ok(Core.validateSalePrice('abc').error);
+});

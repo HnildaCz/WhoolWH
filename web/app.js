@@ -61,11 +61,18 @@
 
   // ====================== stav ======================
 
+  function normData(d) {
+    var x = d || { categories: [], fields: [], lists: {}, items: [], batches: [] };
+    if (!x.products) x.products = [];
+    if (!x.settings) x.settings = { rate: 0 };
+    return x;
+  }
+
   var S = {
     url: LS.get('sv_url', ''), token: LS.get('sv_token', ''), expires: LS.get('sv_exp', 0),
-    data: LS.get('sv_cache', null) || { categories: [], fields: [], lists: {}, items: [], batches: [] },
+    data: normData(LS.get('sv_cache', null)),
     screen: 'sklad', f: { q: '', cat: '', vals: {}, low: false, limit: 80 },
-    offline: false, flash: null, detail: null, histFilter: ''
+    offline: false, flash: null, detail: null, pdetail: null, histFilter: '', pq: ''
   };
 
   function saveCache() { LS.set('sv_cache', S.data); }
@@ -185,7 +192,7 @@
   function applyResponse(res) {
     if (!res || !res.ok) return;
     var d = S.data;
-    if (res.state) { S.data = d = res.state; }
+    if (res.state) { S.data = d = normData(res.state); }
     if (res.categories) { d.categories = res.categories; d.fields = res.fields; d.lists = res.lists; }
     else if (res.lists) d.lists = res.lists;
     if (res.deleted) {
@@ -197,16 +204,33 @@
       if (i >= 0) d.items[i] = res.item; else d.items.push(res.item);
       d.batches = d.batches.filter(function (x) { return x.item !== res.item.id; }).concat(res.batches || []);
     }
+    if (res.items) {
+      res.items.forEach(function (it) {
+        var k = -1;
+        d.items.forEach(function (x, n) { if (x.id === it.id) k = n; });
+        if (k >= 0) d.items[k] = it; else d.items.push(it);
+      });
+      var ids = res.items.map(function (x) { return x.id; });
+      d.batches = d.batches.filter(function (x) { return ids.indexOf(x.item) < 0; }).concat(res.batches || []);
+    }
+    if (res.product) {
+      var pi = -1;
+      d.products.forEach(function (x, n) { if (x.id === res.product.id) pi = n; });
+      if (pi >= 0) d.products[pi] = res.product; else d.products.push(res.product);
+    }
+    if (res.deletedProduct) d.products = d.products.filter(function (x) { return x.id !== res.deletedProduct; });
+    if (res.settings) d.settings = res.settings;
     saveCache();
     renderView();
     refreshDetail();
+    refreshProductDetail();
   }
 
   function refresh(silent) {
     if (!S.token) return Promise.resolve();
     return readCall('state').then(function (res) {
       if (queue.length) return;      // nejdřív se odešle fronta, pak se data načtou znovu
-      S.data = res.state; saveCache(); renderView(); refreshDetail();
+      S.data = normData(res.state); saveCache(); renderView(); refreshDetail(); refreshProductDetail();
     }).catch(function (e) {
       if (!silent) toast(e && e.net ? 'Bez připojení – zobrazena poslední uložená data.' : (e.message || 'Obnovení se nezdařilo.'), 'err');
     });
@@ -291,6 +315,14 @@
 
   function offerDuplicate(dup) {
     if (!dup) return;
+    if (dup.type === 'product') {
+      var pr = prodById(dup.id);
+      if (!pr) return;
+      choose('Takový produkt už existuje', pr.name + ' (' + pr.id + ')', [
+        { label: 'Přejít na existující produkt', value: 'go', cls: 'primary' }, { label: 'Zavřít', value: null }
+      ]).then(function (v) { if (v === 'go') { closeAllModals(); openProduct(pr.id); } });
+      return;
+    }
     var it = byId(dup.id);
     if (!it) return;
     choose(dup.type === 'ean' ? 'EAN už existuje' : 'Taková položka už existuje', itemTitle(it) + ' (' + dup.id + ')', [
@@ -401,6 +433,7 @@
     $('top').hidden = false; $('nav').hidden = false;
     Array.prototype.forEach.call($('nav').querySelectorAll('button'), function (b) { b.className = b.getAttribute('data-screen') === S.screen ? 'on' : ''; });
     if (S.screen === 'sklad') renderSklad();
+    else if (S.screen === 'produkty') renderProducts();
     else if (S.screen === 'historie') renderHistory();
     else renderSettings();
   }
@@ -564,6 +597,17 @@
       card.appendChild(h('button', { class: 'btn small', text: '＋ Přidat', onclick: function () { openAddListValue(name); } }));
       view.appendChild(card);
     });
+
+    view.appendChild(h('h2', { text: 'Práce' }));
+    var rateIn = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(S.data.settings.rate || 0, 2), 'aria-label': 'Hodinová sazba' });
+    var rateErr = h('div', {});
+    var rateBtn = h('button', { class: 'btn primary', text: 'Uložit sazbu', onclick: function () {
+      act(rateBtn, rateErr, 'settingsSet', { rate: rateIn.value }).then(function (r) { if (r) toast('Sazba uložena.'); });
+    } });
+    view.appendChild(h('div', { class: 'card' },
+      h('label', { class: 'f' }, h('span', { text: 'Výchozí hodinová sazba (Kč / hod)' }), rateIn),
+      h('div', { class: 'muted small', text: 'Platí pro všechny produkty, u konkrétního produktu ji lze přepsat.' }),
+      rateErr, rateBtn));
 
     view.appendChild(h('h2', { text: 'Aplikace' }));
     view.appendChild(h('div', { class: 'card' },
@@ -1043,8 +1087,8 @@
         Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) { b.className = 'chip' + (b.getAttribute('data-m') === mode ? ' on' : ''); });
       };
       if (canG) {
-        ['ks', 'g'].forEach(function (mm) {
-          seg.appendChild(h('button', { type: 'button', class: 'chip', 'data-m': mm, text: mm === 'ks' ? 'Kusy (klubka)' : 'Gramy', onclick: function () { mode = mm; upd(); } }));
+        ['ks', 'g', 'm'].forEach(function (mm) {
+          seg.appendChild(h('button', { type: 'button', class: 'chip', 'data-m': mm, text: mm === 'ks' ? 'Kusy (klubka)' : (mm === 'g' ? 'Gramy' : 'Metry'), onclick: function () { mode = mm; upd(); } }));
         });
       }
       qty.addEventListener('input', upd);
@@ -1102,6 +1146,380 @@
         if (mode === 'delete') { if (S.detail && S.detail.modal) S.detail.modal.close(); toast(r.queued ? 'Smazání čeká na odeslání.' : 'Položka smazána.'); }
         else { S.flash = { id: it.id, text: r.queued ? 'Vyskladnění čeká na odeslání.' : 'Celá zásoba vyskladněna.' }; refreshDetail(); }
       }).catch(function (e) { toast(e.message || 'Akci se nepodařilo provést.', 'err'); });
+    });
+  }
+
+  // ====================== produkty ======================
+
+  function prodById(id) { return S.data.products.filter(function (p) { return p.id === id; })[0] || null; }
+
+  function itemsMap() { var m = {}; S.data.items.forEach(function (it) { m[it.id] = it; }); return m; }
+  function unitsMap() { var m = {}; S.data.categories.forEach(function (c) { m[c.key] = c.unit; }); return m; }
+  function batchesMap() {
+    var m = {};
+    S.data.batches.forEach(function (b) { (m[b.item] = m[b.item] || []).push(b); });
+    return m;
+  }
+
+  function costOfProduct(p) {
+    return Core.productCost(p, itemsMap(), batchesMap(), unitsMap(), S.data.settings.rate || 0);
+  }
+
+  function lineLabel(l) {
+    var it = byId(l.item);
+    return it ? itemTitle(it) : '(smazaná položka ' + l.item + ')';
+  }
+
+  function qtyText(l) { return Core.fmt(l.qty, 3) + ' ' + l.unit; }
+
+  function unitChoices(it) {
+    var c = catOf(it.cat);
+    if (!c) return ['ks'];
+    if (c.unit === 'g') return ['g'];
+    return it.cat === 'vlna' ? ['ks', 'g', 'm'] : ['ks'];
+  }
+
+  function firstPhotoThumb(p) {
+    return p.fotky && p.fotky.length ? h('img', { class: 'thumb', src: thumbUrl(p.fotky[0], 160), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb', text: '🎁' });
+  }
+
+  function renderProducts() {
+    var view = $('view');
+    clear(view);
+    var q = h('input', { type: 'search', placeholder: '🔍 Hledat produkt', value: S.pq, 'aria-label': 'Hledat produkt', oninput: function () { S.pq = q.value; drawProducts(); } });
+    view.appendChild(q);
+    view.appendChild(h('div', { id: 'plist' }));
+    view.appendChild(h('button', { class: 'fab', 'aria-label': 'Nový produkt', title: 'Nový produkt', text: '＋', onclick: function () { openProductEditor(null); } }));
+    drawProducts();
+  }
+
+  function drawProducts() {
+    var box = $('plist');
+    if (!box) return;
+    clear(box);
+    var words = Core.fold(S.pq).split(' ').filter(Boolean);
+    var list = S.data.products.filter(function (p) {
+      var hay = Core.fold([p.id, p.name, p.note].join(' '));
+      return words.every(function (w) { return hay.indexOf(w) !== -1; });
+    }).sort(function (a, b) { return a.name.localeCompare(b.name, 'cs', { numeric: true }); });
+    if (!list.length) {
+      box.appendChild(h('div', { class: 'empty', text: S.data.products.length ? 'Nic nenalezeno.' : 'Zatím žádné produkty. Přidej první tlačítkem ＋.' }));
+      return;
+    }
+    var im = itemsMap(), um = unitsMap();
+    list.forEach(function (p) {
+      var c = costOfProduct(p);
+      var can = Core.producible(p, im, um);
+      box.appendChild(h('div', { class: 'card item', 'data-id': p.id, onclick: function () { openProduct(p.id); } },
+        firstPhotoThumb(p),
+        h('div', { class: 'grow' },
+          h('div', { class: 'title', text: p.name }),
+          h('div', { class: 'sub', text: 'Náklady ' + money(c.total) + (c.complete ? '' : ' (neúplné)') })),
+        h('div', { class: 'qty' }, h('b', { text: String(can) }), h('div', { class: 'sub', text: 'lze vyrobit' }))));
+    });
+  }
+
+  function costTable(p) {
+    var c = costOfProduct(p);
+    var rows = c.lines.map(function (l) {
+      return h('tr', {}, h('td', { text: lineLabel(l) + ' – ' + qtyText(l) }), h('td', { text: l.cost === null ? 'bez ceny' : money(l.cost) }));
+    });
+    rows.push(h('tr', {}, h('td', { text: 'Materiál' }), h('td', { text: money(c.material) })));
+    rows.push(h('tr', {}, h('td', { text: 'Práce (' + Core.fmt(p.hours, 2) + ' h × ' + Core.fmt(c.rate, 2) + ' Kč)' }), h('td', { text: money(c.labor) })));
+    rows.push(h('tr', { class: 'sum' }, h('td', { text: 'Náklady celkem' }), h('td', { text: money(c.total) })));
+    return { node: h('table', { class: 'kv' }, rows), cost: c };
+  }
+
+  function openProduct(id) {
+    if (S.pdetail && S.pdetail.modal && modalStack.indexOf(S.pdetail.modal) >= 0) S.pdetail.modal.close();
+    var p = prodById(id);
+    if (!p) return;
+    S.flash = null;
+    var modal = openModal(p.name, function (body) {
+      S.pdetail = { id: id, body: body, modal: null };
+      fillProduct(body, id);
+    }, { onClose: function () { if (S.pdetail && S.pdetail.id === id) S.pdetail = null; } });
+    if (S.pdetail) S.pdetail.modal = modal;
+  }
+
+  function refreshProductDetail() {
+    if (S.pdetail && S.pdetail.body.isConnected) {
+      if (!prodById(S.pdetail.id)) { if (S.pdetail.modal) S.pdetail.modal.close(); return; }
+      fillProduct(S.pdetail.body, S.pdetail.id);
+    }
+  }
+
+  function fillProduct(body, id) {
+    var p = prodById(id);
+    if (!p) return;
+    clear(body);
+    if (S.flash && S.flash.id === id) {
+      body.appendChild(h('div', { class: 'banner' }, S.flash.text, ' ', h('button', { class: 'btn small', style: 'margin-left:8px', text: 'Vrátit zpět', onclick: function () { undoProductIssue(p); } })));
+    }
+    if (p.fotky.length) {
+      body.appendChild(h('div', { class: 'photos' }, p.fotky.map(function (f) {
+        return h('img', { class: 'thumb big', src: thumbUrl(f, 400), alt: 'Fotka', onclick: function () { openZoom(f); } });
+      })));
+    }
+    if (p.note) body.appendChild(h('p', { text: p.note }));
+    var ct = costTable(p);
+    body.appendChild(h('h3', { text: 'Složení a náklady' }));
+    body.appendChild(ct.node);
+    if (!ct.cost.complete) body.appendChild(h('div', { class: 'banner err', text: 'Některé položky nemají cenu, součet je neúplný.' }));
+    var can = Core.producible(p, itemsMap(), unitsMap());
+    body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' }));
+    body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
+      h('button', { class: 'btn primary grow', text: '− Vyskladnit', onclick: function () { openProductIssue(p); } })));
+    body.appendChild(h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'btn small', text: '✎ Upravit', onclick: function () { openProductEditor(p); } }),
+      h('button', { class: 'btn small', text: 'Klonovat', onclick: function () { openProductEditor(p, true); } }),
+      h('button', { class: 'btn small', text: 'Vrátit poslední výdej', onclick: function () { undoProductIssue(p); } }),
+      h('button', { class: 'btn small', text: 'Historie', onclick: function () { openProductHistory(p); } }),
+      h('button', { class: 'btn small danger', text: 'Smazat', onclick: function () { askDeleteProduct(p); } })));
+  }
+
+  function undoProductIssue(p) {
+    choose('Vrátit poslední výdej produktu?', 'Vrátí se poslední nevrácené vyskladnění produktu „' + p.name + '“ a všechny jeho položky se vrátí na sklad.', [
+      { label: 'Vrátit', value: 'y', cls: 'primary' }, { label: 'Zrušit', value: null }]).then(function (a) {
+      if (!a) return;
+      mutate('productUndo', { id: p.id }).then(function (r) {
+        if (r && !r.queued) { S.flash = { id: p.id, text: 'Výdej vrácen.' }; refreshProductDetail(); }
+      }).catch(function (e) { toast(e.message || 'Vrácení se nezdařilo.', 'err'); });
+    });
+  }
+
+  function askDeleteProduct(p) {
+    choose('Opravdu smazat produkt?', p.name + ' – produkt se odstraní. Položky skladu se nemění a historie výdejů ve Sheetu zůstane.', [
+      { label: 'Smazat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) {
+      if (!a) return;
+      mutate('productDelete', { id: p.id }).then(function (r) {
+        if (S.pdetail && S.pdetail.modal) S.pdetail.modal.close();
+        toast(r && r.queued ? 'Smazání čeká na odeslání.' : 'Produkt smazán.');
+      }).catch(function (e) { toast(e.message || 'Smazání se nezdařilo.', 'err'); });
+    });
+  }
+
+  function openProductHistory(p) {
+    openModal('Historie – ' + p.name, function (body) {
+      var box = h('div', {}, h('div', { class: 'empty', text: 'Načítám…' }));
+      body.appendChild(box);
+      readCall('productHistory', { id: p.id }).then(function (r) {
+        clear(box);
+        box.appendChild(h('h3', { text: 'Vyskladnění' }));
+        if (!r.issues.length) box.appendChild(h('div', { class: 'muted', text: 'Zatím nic nevyskladněno.' }));
+        r.issues.forEach(function (x) {
+          box.appendChild(h('div', { class: 'row small', style: 'padding:6px 0;border-bottom:1px solid var(--line)' },
+            h('div', { class: 'grow' }, h('b', { text: x.pieces + ' ks' }), x.status ? ' (' + x.status + ')' : '',
+              h('div', { class: 'muted', text: fmtTime(x.time) + ' · ' + x.id })),
+            h('div', { style: 'text-align:right' },
+              h('div', { text: 'náklady ' + money(x.cost) + '/ks' }),
+              h('div', { class: 'muted', text: x.price === '' ? 'bez prodejní ceny' : 'prodáno ' + money(x.price) + '/ks' }))));
+        });
+        box.appendChild(h('h3', { text: 'Verze' }));
+        r.versions.forEach(function (v) {
+          var lines = v.data && v.data.lines ? v.data.lines.map(function (l) { return lineLabel(l) + ' ' + qtyText(l); }).join(', ') : '';
+          box.appendChild(h('div', { class: 'small', style: 'padding:6px 0;border-bottom:1px solid var(--line)' },
+            h('div', {}, h('b', { text: 'Verze ' + v.version }), ' · ' + v.change),
+            h('div', { class: 'muted', text: fmtTime(v.time) + (v.data ? ' · ' + v.data.name + (v.data.hours ? ' · ' + Core.fmt(v.data.hours, 2) + ' h' : '') : '') }),
+            lines ? h('div', { class: 'muted', text: lines }) : null));
+        });
+      }).catch(function (e) { clear(box); box.appendChild(h('div', { class: 'empty', text: e.message || 'Nelze načíst.' })); });
+    });
+  }
+
+  function openProductIssue(p) {
+    openModal('Vyskladnit – ' + p.name, function (body, m) {
+      var pieces = h('input', { type: 'text', inputmode: 'numeric', value: '1', 'aria-label': 'Počet kusů' });
+      var price = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'nepovinné', 'aria-label': 'Prodejní cena' });
+      var info = h('div', { class: 'muted small' });
+      var miss = h('div', {});
+      var err = h('div', {});
+      var upd = function () {
+        clear(miss);
+        var v = Core.validatePieces(pieces.value);
+        if (v.error) { info.textContent = ''; return; }
+        var c = costOfProduct(p);
+        info.textContent = 'Náklady: ' + money(Core.round2(c.total * v.pieces)) + ' (' + money(c.total) + ' za kus)';
+        var n = Core.productNeeds(p, itemsMap(), unitsMap(), v.pieces);
+        if (n.missing.length) {
+          miss.appendChild(h('div', { class: 'banner err' }, 'Na skladě nestačí: ' + n.missing.map(function (x) {
+            var it = byId(x.item);
+            return (it ? itemTitle(it) : x.item) + ' (chybí ' + Core.fmt(x.missing, 3) + ' ' + (it ? unitOf(it) : '') + ')';
+          }).join('; ')));
+        }
+      };
+      pieces.addEventListener('input', upd);
+      var btn = h('button', { class: 'btn primary block', text: 'Vyskladnit', onclick: function () {
+        var v = Core.validatePieces(pieces.value);
+        if (v.error) { showErr(err, v.error); return; }
+        var sp = Core.validateSalePrice(price.value);
+        if (sp.error) { showErr(err, sp.error); return; }
+        var n = Core.productNeeds(p, itemsMap(), unitsMap(), v.pieces);
+        if (n.missing.length) { showErr(err, 'Na skladě nestačí, vyskladnění nejde provést.'); return; }
+        act(btn, err, 'productIssue', { id: p.id, pieces: pieces.value, price: price.value }).then(function (r) {
+          if (!r) return;
+          m.close();
+          S.flash = { id: p.id, text: r.queued ? 'Výdej čeká na odeslání.' : 'Vyskladněno ' + v.pieces + ' ks produktu.' };
+          refreshProductDetail();
+        });
+      } });
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Počet kusů' }), pieces));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Prodejní cena za 1 kus (Kč, s DPH) – nepovinné' }), price));
+      body.appendChild(info); body.appendChild(miss); body.appendChild(err); body.appendChild(btn);
+      upd();
+      setTimeout(function () { pieces.focus(); pieces.select(); }, 50);
+    });
+  }
+
+  // výběr fotek (až 5): current = ID souborů na Drive
+  function multiPhoto(current) {
+    var MAX = 5;
+    var keep = (current || []).slice();
+    var removed = [];
+    var added = [];
+    var prev = h('div', { class: 'photos' });
+    var file = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': 'Fotka' });
+    var total = function () { return keep.length + added.length; };
+    var show = function () {
+      clear(prev);
+      keep.forEach(function (id) {
+        prev.appendChild(h('div', { class: 'ph' }, h('img', { class: 'thumb big', src: thumbUrl(id, 300), alt: '' }),
+          h('button', { type: 'button', class: 'x', 'aria-label': 'Odebrat fotku', text: '✕', onclick: function () { keep = keep.filter(function (x) { return x !== id; }); removed.push(id); show(); } })));
+      });
+      added.forEach(function (d, i) {
+        prev.appendChild(h('div', { class: 'ph' }, h('img', { class: 'thumb big', src: d, alt: '' }),
+          h('button', { type: 'button', class: 'x', 'aria-label': 'Odebrat fotku', text: '✕', onclick: function () { added.splice(i, 1); show(); } })));
+      });
+      if (!total()) prev.appendChild(h('div', { class: 'muted small', text: 'Bez fotek' }));
+    };
+    file.addEventListener('change', function () {
+      var f = file.files && file.files[0];
+      file.value = '';
+      if (!f) return;
+      if (total() >= MAX) { toast('Nejvýš ' + MAX + ' fotek.', 'err'); return; }
+      resizeImage(f).then(function (d) { added.push(d); show(); }).catch(function (e) { toast(e.message || 'Fotku se nepodařilo zpracovat.', 'err'); });
+    });
+    show();
+    return {
+      node: h('div', { class: 'f' }, h('div', { class: 'muted small', text: 'Fotky (max. 5, každá zmenšená na 1000 px)' }), prev,
+        h('button', { type: 'button', class: 'btn small', style: 'margin-top:6px', text: '📷 Přidat fotku', onclick: function () { file.click(); } }), file),
+      get: function () { return { photosAdd: added.slice(), photosRemove: removed.slice() }; }
+    };
+  }
+
+  // editor produktu: product = null (nový), existující (úprava) nebo s clone=true (klon jako nový)
+  function openProductEditor(product, clone) {
+    var editing = product && !clone;
+    var title = editing ? 'Upravit produkt' : (clone ? 'Klon produktu' : 'Nový produkt');
+    openModal(title, function (body, m) {
+      var name = h('input', { type: 'text', maxlength: String(Core.PRODUCT_NAME_MAX), value: product ? (clone ? product.name + ' (kopie)' : product.name) : '', 'aria-label': 'Název' });
+      var note = h('textarea', { rows: '2', maxlength: String(Core.PRODUCT_NOTE_MAX), 'aria-label': 'Poznámka' });
+      note.value = product ? product.note : '';
+      var hours = h('input', { type: 'text', inputmode: 'decimal', value: product && product.hours ? Core.fmt(product.hours, 3) : '', placeholder: '0', 'aria-label': 'Hodiny' });
+      var rate = h('input', { type: 'text', inputmode: 'decimal', value: product && product.rate !== null && product.rate !== undefined ? Core.fmt(product.rate, 2) : '', placeholder: 'výchozí ' + Core.fmt(S.data.settings.rate || 0, 2), 'aria-label': 'Sazba' });
+      var lines = product ? product.lines.map(function (l) { return { item: l.item, qty: Core.fmt(l.qty, 6), unit: l.unit }; }) : [];
+      var linesBox = h('div', {});
+      var costBox = h('div', {});
+      var photos = multiPhoto(editing ? product.fotky : []);
+      var err = h('div', {});
+
+      function draft() {
+        return { name: name.value, note: note.value, hours: hours.value, rate: rate.value, lines: lines.map(function (l) { return { item: l.item, qty: l.qty, unit: l.unit }; }) };
+      }
+
+      function drawCost() {
+        clear(costBox);
+        var d = draft();
+        var v = Core.validateProduct(d, itemsMap(), unitsMap());
+        if (!v.product.lines.length) return;
+        var ct = costTable(v.product);
+        costBox.appendChild(h('h3', { text: 'Náklady' }));
+        costBox.appendChild(ct.node);
+        if (!ct.cost.complete) costBox.appendChild(h('div', { class: 'muted small', text: 'Některé položky nemají cenu, součet je neúplný.' }));
+      }
+
+      function drawLines() {
+        clear(linesBox);
+        if (!lines.length) linesBox.appendChild(h('div', { class: 'muted small', text: 'Zatím žádné položky.' }));
+        lines.forEach(function (l, i) {
+          var it = byId(l.item);
+          var q = h('input', { type: 'text', inputmode: 'decimal', value: l.qty, 'aria-label': 'Množství' });
+          q.addEventListener('input', function () { l.qty = q.value; drawCost(); });
+          var units = it ? unitChoices(it) : ['ks'];
+          var u = h('select', { 'aria-label': 'Jednotka' }, units.map(function (x) { return h('option', { value: x, text: x, selected: x === l.unit }); }));
+          u.addEventListener('change', function () { l.unit = u.value; drawCost(); });
+          if (units.indexOf(l.unit) < 0) l.unit = units[0];
+          linesBox.appendChild(h('div', { class: 'card' },
+            h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', { text: it ? itemTitle(it) : '(smazaná položka ' + l.item + ')' }),
+              h('div', { class: 'sub muted', text: it ? (catOf(it.cat) ? catOf(it.cat).name : '') + ' · skladem ' + stockText(it) : '' })),
+              h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Odebrat řádek', text: '✕', onclick: function () { lines.splice(i, 1); drawLines(); drawCost(); } })),
+            h('div', { class: 'row lineq', style: 'margin-top:6px' }, q, u)));
+        });
+      }
+
+      var addBtn = h('button', { type: 'button', class: 'btn', text: '＋ Přidat položku', onclick: function () {
+        pickItem(lines.map(function (l) { return l.item; }), function (it) {
+          lines.push({ item: it.id, qty: '', unit: unitChoices(it)[0] });
+          drawLines(); drawCost();
+        });
+      } });
+      [name, hours, rate].forEach(function (x) { x.addEventListener('input', drawCost); });
+
+      var btn = h('button', { class: 'btn primary block', text: editing ? 'Uložit změny' : 'Vytvořit produkt', onclick: function () {
+        var d = draft();
+        var v = Core.validateProduct(d, itemsMap(), unitsMap());
+        if (v.errors.length) { showErr(err, v.errors.join(' ')); return; }
+        var dup = Core.findProductDuplicate(S.data.products, itemsMap(), unitsMap(), v.product, editing ? product.id : '');
+        if (dup) { showErr(err, 'Produkt se stejným složením už existuje: ' + dup.name + '.'); offerDuplicate({ type: 'product', id: dup.id }); return; }
+        var fields = Object.assign({}, d, photos.get());
+        if (editing) fields.id = product.id;
+        act(btn, err, editing ? 'productUpdate' : 'productCreate', fields).then(function (r) {
+          if (!r) return;
+          m.close();
+          if (r.queued) { toast('Uloženo do fronty, odešle se po připojení.'); return; }
+          toast(editing ? 'Uloženo.' : 'Produkt vytvořen.');
+          if (!editing && r.product) { S.screen = 'produkty'; renderView(); openProduct(r.product.id); }
+        });
+      } });
+
+      body.appendChild(h('label', { class: 'f' }, h('span', {}, 'Název', h('span', { class: 'req', text: ' *' })), name));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Poznámka (nepovinné)' }), note));
+      body.appendChild(h('h3', { text: 'Složení' }));
+      body.appendChild(linesBox);
+      body.appendChild(addBtn);
+      body.appendChild(h('div', { class: 'row', style: 'margin-top:12px' },
+        h('label', { class: 'f grow' }, h('span', { text: 'Hodiny práce' }), hours),
+        h('label', { class: 'f grow' }, h('span', { text: 'Sazba Kč/h (nepovinné)' }), rate)));
+      body.appendChild(costBox);
+      body.appendChild(photos.node);
+      body.appendChild(err);
+      body.appendChild(btn);
+      drawLines(); drawCost();
+    });
+  }
+
+  // výběr položky ze skladu (včetně těch s nulovým stavem)
+  function pickItem(exclude, onPick) {
+    openModal('Vybrat položku', function (body, m) {
+      var q = h('input', { type: 'search', placeholder: '🔍 Hledat (název, barva, EAN, ID…)', 'aria-label': 'Hledat' });
+      var catSel = h('select', { 'aria-label': 'Kategorie' }, h('option', { value: '', text: 'Všechny kategorie' }),
+        S.data.categories.map(function (c) { return h('option', { value: c.key, text: c.name }); }));
+      var list = h('div', {});
+      var draw = function () {
+        clear(list);
+        var found = Core.searchItems(S.data.items, S.data.categories, q.value, { cat: catSel.value }).filter(function (it) { return exclude.indexOf(it.id) < 0; });
+        if (!found.length) { list.appendChild(h('div', { class: 'empty', text: 'Nic nenalezeno.' })); return; }
+        found.slice(0, 40).forEach(function (it) {
+          list.appendChild(h('div', { class: 'card item', onclick: function () { m.close(); onPick(it); } },
+            h('div', { class: 'grow' }, h('div', { class: 'title', text: itemTitle(it) }),
+              h('div', { class: 'sub', text: (catOf(it.cat) ? catOf(it.cat).name : '') + ' · ' + itemSub(it) })),
+            h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) === 'g' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }))));
+        });
+      };
+      q.addEventListener('input', draw); catSel.addEventListener('change', draw);
+      body.appendChild(q); body.appendChild(catSel); body.appendChild(list);
+      draw();
+      setTimeout(function () { q.focus(); }, 50);
     });
   }
 

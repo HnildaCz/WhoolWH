@@ -13,3 +13,11 @@
 Po změně kódu backendu: Nasadit → Spravovat nasazení → Upravit → Nová verze.
 Změna `PIN` odhlásí všechna zařízení.
 Po úpravě `shared/core.js` spusť `npm run sync` a znovu vlož `Core.gs`.
+
+## Aktualizace na krok 2 (produkty)
+
+1. V Apps Scriptu nahraď obsah `Core.gs` a `Code.gs` novými soubory (heslo v `PIN` nastav znovu stejné jako dřív).
+2. Spusť funkci `setup`. Data zůstanou, jen se přidají listy `Produkty`, `Složení`, `Verze produktů`, `Výdeje produktů` a řádek „Hodinová sazba“ v listu `Nastavení`.
+3. Nasadit → Spravovat nasazení → Upravit → Nová verze.
+4. Na mobilu otevři apku a obnov ji (případně ji jednou zavři a znovu otevři, aby se načetla nová verze).
+5. V Nastavení → Práce zadej hodinovou sazbu.

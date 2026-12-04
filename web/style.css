@@ -102,3 +102,12 @@ table.kv td:first-child { color: var(--muted); width: 45%; }
 .attempts.locked { color: var(--bad); }
 .listchip { display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 2px 4px 2px 10px; margin: 3px 4px 3px 0; font-size: 14px; }
 .listchip button { border: 0; background: transparent; cursor: pointer; font-size: 16px; color: var(--muted); }
+
+/* produkty */
+.photos { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.photos .thumb.big { width: 88px; height: 88px; object-fit: cover; border-radius: 10px; cursor: pointer; }
+.photos .ph { position: relative; }
+.photos .ph .x { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; border-radius: 50%; border: 0; background: #444; color: #fff; font-size: 12px; cursor: pointer; }
+table.kv tr.sum td { font-weight: 700; border-top: 2px solid var(--line); }
+textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 10px; box-sizing: border-box; }
+.lineq input, .lineq select { width: auto; flex: 1 1 0; min-width: 0; }

@@ -263,6 +263,12 @@ var Core = (function () {
       if (!(h > 0)) return { error: 'Položka nemá vyplněnou hmotnost klubka.' };
       return { qty: round6(n / h) };
     }
+    if (u === 'm') {
+      if (item.cat !== 'vlna') return { error: 'Metry lze zadat jen u vlny.' };
+      var nv = Number(item.vals && item.vals.navin);
+      if (!(nv > 0)) return { error: 'Položka nemá vyplněný návin klubka.' };
+      return { qty: round6(n / nv) };
+    }
     return { error: 'Neplatná jednotka.' };
   }
 
@@ -337,6 +343,162 @@ var Core = (function () {
       }
     });
     return q > 0 ? round6(total / q) : null;
+  }
+
+
+  // ---------- produkty (krok 2) ----------
+
+  /**
+   * Množství ve složení produktu. Vlna smí být v klubkách desetinně (0,5 ks), g a m se přepočítají přes hmotnost / návin.
+   * Ostatní kategorie se řídí jako běžný výdej (ks celé číslo, výplň v g).
+   */
+  function recipeQty(item, catUnit, qty, unit) {
+    var u = str(unit) || catUnit;
+    if (item.cat === 'vlna' && u === 'ks') {
+      var n = parseNumber(qty);
+      if (isNaN(n) || n <= 0) return { error: 'Množství musí být číslo větší než 0.' };
+      if (n > 1e7) return { error: 'Množství je příliš velké.' };
+      return { qty: round6(n) };
+    }
+    return toStockQty(item, catUnit, qty, u);
+  }
+
+  var PRODUCT_NAME_MAX = 100, PRODUCT_NOTE_MAX = 500, PRODUCT_MAX_LINES = 60;
+
+  /**
+   * Kontrola a normalizace produktu.
+   * raw: { name, note, hours, rate, lines: [{ item, qty, unit }] }
+   * itemsById: { id: item }; units: { catKey: 'ks'|'g' }
+   * Vrací { product, errors }.
+   */
+  function validateProduct(raw, itemsById, units) {
+    var errors = [];
+    var r = raw || {};
+    var name = str(r.name), note = str(r.note);
+    if (!name) errors.push('Zadej název produktu.');
+    if (name.length > PRODUCT_NAME_MAX) errors.push('Název je příliš dlouhý (max. ' + PRODUCT_NAME_MAX + ' znaků).');
+    if (note.length > PRODUCT_NOTE_MAX) errors.push('Poznámka je příliš dlouhá (max. ' + PRODUCT_NOTE_MAX + ' znaků).');
+    var hours = 0;
+    if (str(r.hours) !== '') {
+      hours = parseNumber(r.hours);
+      if (isNaN(hours) || hours < 0 || hours > 10000) { errors.push('Počet hodin musí být číslo od 0.'); hours = 0; }
+    }
+    var rate = null;
+    if (str(r.rate) !== '') {
+      rate = parseNumber(r.rate);
+      if (isNaN(rate) || rate < 0 || rate > 1e6) { errors.push('Hodinová sazba musí být číslo od 0.'); rate = null; }
+    }
+    var lines = [], seen = {};
+    var raws = Array.isArray(r.lines) ? r.lines : [];
+    if (!raws.length) errors.push('Přidej do složení alespoň jednu položku.');
+    if (raws.length > PRODUCT_MAX_LINES) errors.push('Složení je příliš dlouhé (max. ' + PRODUCT_MAX_LINES + ' řádků).');
+    raws.slice(0, PRODUCT_MAX_LINES).forEach(function (l, i) {
+      var id = str(l && l.item);
+      var it = itemsById[id];
+      var label = 'Řádek ' + (i + 1) + ': ';
+      if (!it) { errors.push(label + 'položka neexistuje.'); return; }
+      if (seen[id]) { errors.push(label + 'položka je ve složení dvakrát.'); return; }
+      seen[id] = true;
+      var catUnit = units[it.cat] || 'ks';
+      var unit = str(l.unit) || catUnit;
+      var q = recipeQty(it, catUnit, l.qty, unit);
+      if (q.error) { errors.push(label + q.error); return; }
+      lines.push({ item: id, qty: round6(parseNumber(l.qty)), unit: unit });
+    });
+    return { product: { name: name, note: note, hours: round6(hours), rate: rate, lines: lines }, errors: errors };
+  }
+
+  /** Množství řádku v jednotce skladu (nebo null, když položka chybí / nejde přepočítat). */
+  function lineStockQty(line, itemsById, units) {
+    var it = itemsById[line.item];
+    if (!it) return null;
+    var r = recipeQty(it, units[it.cat] || 'ks', line.qty, line.unit);
+    return r.error ? null : r.qty;
+  }
+
+  /**
+   * Cena produktu. batchesByItem: { id: [dávky se zbývajícím množstvím] }; položka může mít lastPrice (cena poslední dávky).
+   * Cena za jednotku skladu = průměr dávek skladem, jinak cena poslední dávky, jinak bez ceny.
+   */
+  function productCost(product, itemsById, batchesByItem, units, defaultRate) {
+    var material = 0, complete = true, lines = [];
+    product.lines.forEach(function (l) {
+      var it = itemsById[l.item];
+      var sq = lineStockQty(l, itemsById, units);
+      var up = null;
+      if (it) {
+        up = averageUnitPrice(batchesByItem[l.item] || []);
+        if (up === null && it.lastPrice !== '' && it.lastPrice !== null && it.lastPrice !== undefined) up = Number(it.lastPrice);
+      }
+      var cost = sq !== null && up !== null ? round2(sq * up) : null;
+      if (cost === null) complete = false; else material += cost;
+      lines.push({ item: l.item, qty: l.qty, unit: l.unit, stockQty: sq, unitPrice: up, cost: cost });
+    });
+    var rate = product.rate !== null && product.rate !== undefined && product.rate !== '' ? Number(product.rate) : (Number(defaultRate) || 0);
+    var labor = round2((Number(product.hours) || 0) * rate);
+    material = round2(material);
+    return { lines: lines, material: material, labor: labor, rate: rate, total: round2(material + labor), complete: complete };
+  }
+
+  /** Kolik kusů lze vyrobit z aktuálního skladu (0, když cokoli chybí nebo nejde přepočítat). */
+  function producible(product, itemsById, units) {
+    if (!product.lines.length) return 0;
+    var min = Infinity;
+    for (var i = 0; i < product.lines.length; i++) {
+      var l = product.lines[i];
+      var sq = lineStockQty(l, itemsById, units);
+      if (sq === null || sq <= 0) return 0;
+      var have = Number(itemsById[l.item].stav) || 0;
+      min = Math.min(min, Math.floor((have + EPS) / sq));
+    }
+    return isFinite(min) ? min : 0;
+  }
+
+  /** Potřebné množství všech řádků pro daný počet kusů a seznam chybějících. */
+  function productNeeds(product, itemsById, units, pieces) {
+    var needs = [], missing = [], unresolved = [];
+    product.lines.forEach(function (l) {
+      var sq = lineStockQty(l, itemsById, units);
+      var it = itemsById[l.item];
+      if (sq === null) { unresolved.push(l.item); return; }
+      var need = round6(sq * pieces);
+      var have = Number(it.stav) || 0;
+      needs.push({ item: l.item, need: need });
+      if (need - have > EPS) missing.push({ item: l.item, need: need, have: have, missing: round6(need - have) });
+    });
+    return { needs: needs, missing: missing, unresolved: unresolved };
+  }
+
+  /** Klíč složení pro hledání duplicit: stejné položky a stejná množství (v jednotce skladu). */
+  function productKey(product, itemsById, units) {
+    return product.lines.map(function (l) {
+      var sq = lineStockQty(l, itemsById, units);
+      return l.item + '|' + (sq === null ? 'x' + l.qty + l.unit : String(round6(sq)));
+    }).sort().join(';');
+  }
+
+  function findProductDuplicate(products, itemsById, units, product, excludeId) {
+    var key = productKey(product, itemsById, units);
+    for (var i = 0; i < products.length; i++) {
+      if (excludeId && products[i].id === excludeId) continue;
+      if (productKey(products[i], itemsById, units) === key) return products[i];
+    }
+    return null;
+  }
+
+  /** Počet kusů při vyskladnění produktu: celé číslo 1 a víc. */
+  function validatePieces(v) {
+    var n = parseNumber(v);
+    if (isNaN(n) || !isInt(n) || n < 1 || n > 10000) return { error: 'Počet kusů musí být celé číslo od 1.' };
+    return { pieces: n };
+  }
+
+  /** Nepovinná prodejní cena za 1 kus. */
+  function validateSalePrice(v) {
+    if (str(v) === '') return { price: '' };
+    var p = parseNumber(v);
+    if (isNaN(p) || p < 0 || p > 1e9) return { error: 'Prodejní cena musí být číslo od 0.' };
+    return { price: round2(p) };
   }
 
   // ---------- hledání a filtry (web) ----------
@@ -439,6 +601,10 @@ var Core = (function () {
     totals: totals, categoryTotals: categoryTotals,
     toStockQty: toStockQty, makeBatch: makeBatch, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
     fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
+    recipeQty: recipeQty, validateProduct: validateProduct, lineStockQty: lineStockQty, productCost: productCost,
+    producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
+    validatePieces: validatePieces, validateSalePrice: validateSalePrice,
+    PRODUCT_NAME_MAX: PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX: PRODUCT_NOTE_MAX,
     searchItems: searchItems, isLow: isLow, describe: describe,
     authStatus: authStatus, authRegisterFail: authRegisterFail, authRegisterSuccess: authRegisterSuccess,
     tokenValid: tokenValid, pruneTokens: pruneTokens
