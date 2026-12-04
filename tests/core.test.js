@@ -546,3 +546,47 @@ test('findDuplicate: EAN lišící se jen úvodními nulami je duplicita', () =>
   assert.equal(d.item.id, 'P-0009');
   assert.equal(Core.findDuplicate([other], fieldsByCat, 'oci', { barva: 'černá', velikost: 10, tvar: 'kulaté' }, '', null), null);
 });
+
+// ---------- rezerva materiálu (vlna, výplň) ----------
+
+test('reserveFactor: jen vlna a výplň, 0 % a neplatné hodnoty = 1', () => {
+  assert.equal(Core.reserveFactor('vlna', 10), 1.1);
+  assert.equal(Core.reserveFactor('vyplen', 10), 1.1);
+  assert.equal(Core.reserveFactor('oci', 10), 1);
+  assert.equal(Core.reserveFactor('haceky', 10), 1);
+  assert.equal(Core.reserveFactor('krabicky', 10), 1);
+  assert.equal(Core.reserveFactor('obalky', 10), 1);
+  assert.equal(Core.reserveFactor('vlna', 0), 1);
+  assert.equal(Core.reserveFactor('vlna', undefined), 1);
+  assert.equal(Core.reserveFactor('vlna', -5), 1);
+  assert.equal(Core.reserveFactor('vlna', 25), 1.25);
+});
+
+test('producible s rezervou: vlna a výplň se zvětší, výsledek se zaokrouhlí dolů na celé', () => {
+  const wool = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }] };    // 0,5 ks, skladem 10 ks
+  assert.equal(Core.producible(wool, ITEMS, UNITS, 0), 20);
+  assert.equal(Core.producible(wool, ITEMS, UNITS, 10), 18);           // 10 / 0,55 = 18,18
+  assert.equal(Core.producible(wool, ITEMS, UNITS), 20, 'bez rezervy jako dřív');
+  const fill = { lines: [{ item: 'P-0003', qty: 100, unit: 'g' }] };   // skladem 500 g
+  assert.equal(Core.producible(fill, ITEMS, UNITS, 0), 5);
+  assert.equal(Core.producible(fill, ITEMS, UNITS, 10), 4);            // 500 / 110 = 4,54
+  const eyes = { lines: [{ item: 'P-0002', qty: 2, unit: 'ks' }] };    // oči: bez rezervy
+  assert.equal(Core.producible(eyes, ITEMS, UNITS, 10), 10);
+  const hook = { lines: [{ item: 'P-0004', qty: 1, unit: 'ks' }] };
+  assert.equal(Core.producible(hook, ITEMS, UNITS, 10), 3);
+  // přesná hranice: 11 g × 1,1 = 12,1 g ze 121 g = přesně 10 kusů
+  const exact = mkItems([mkItem('P-0003', 'vyplen', {}, 121)]);
+  assert.equal(Core.producible({ lines: [{ item: 'P-0003', qty: 11, unit: 'g' }] }, exact, UNITS, 10), 10);
+});
+
+test('productCost s rezervou: jen vlna a výplň, ostatní beze změny', () => {
+  const product = { lines: [{ item: 'P-0001', qty: 30, unit: 'm' }, { item: 'P-0002', qty: 2, unit: 'ks' }, { item: 'P-0003', qty: 100, unit: 'g' }, { item: 'P-0004', qty: 1, unit: 'ks' }], hours: 0, rate: null };
+  const batches = { 'P-0001': [{ left: 4, unitPrice: 50 }], 'P-0002': [{ left: 20, unitPrice: 3 }], 'P-0003': [{ left: 500, unitPrice: 0.1 }], 'P-0004': [{ left: 3, unitPrice: 20 }] };
+  const none = Core.productCost(product, ITEMS, batches, UNITS, 0, 0);
+  assert.deepEqual(none.lines.map((l) => l.cost), [25, 6, 10, 20]);
+  const ten = Core.productCost(product, ITEMS, batches, UNITS, 0, 10);
+  assert.deepEqual(ten.lines.map((l) => l.cost), [27.5, 6, 11, 20]);
+  assert.deepEqual(ten.lines.map((l) => l.factor), [1.1, 1, 1.1, 1]);
+  assert.equal(ten.material, 64.5);
+  assert.equal(Core.productCost(product, ITEMS, batches, UNITS, 0).material, none.material, 'bez parametru = bez rezervy');
+});

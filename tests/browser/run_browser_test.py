@@ -346,8 +346,8 @@ def _(page, context, base, **k):
 def _(page, **k):
     page.click('nav button[data-screen=nastaveni]')
     page.fill('input[aria-label="Hodinová sazba"]', '100')
-    page.click('button:has-text("Uložit sazbu")')
-    expect(page.locator('.toast', has_text='Sazba uložena')).to_be_visible()
+    page.click('button:has-text("Uložit"):not(:has-text("Uložit změny"))')
+    expect(page.locator('.toast', has_text='Nastavení uloženo')).to_be_visible()
     page.click('nav button[data-screen=sklad]')
     page.click('button.fab')
     lab(page, 'Kategorie').select_option('vlna')
@@ -392,12 +392,13 @@ def _(page, **k):
     lab(page, 'Hodiny práce').fill('2')
     modal(page).locator('input[type=file]').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
     expect(modal(page).locator('.photos img')).to_have_count(1)
-    expect(modal(page)).to_contain_text('227 Kč')           # 0,5 ks × 40 + 2 × 2 + 1 × 3 + 2 h × 100
+    expect(modal(page)).to_contain_text('229 Kč')           # 0,5 ks × 40 × 1,1 + 2 × 2 + 1 × 3 + 2 h × 100
     page.screenshot(path=os.path.join(OUT, '08-editor-produktu.png'))
     modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
     expect(modal(page)).to_contain_text('Složení a náklady')
     expect(modal(page)).to_contain_text('Náklady celkem')
-    expect(modal(page)).to_contain_text('227 Kč')
+    expect(modal(page)).to_contain_text('229 Kč')
+    expect(modal(page)).to_contain_text('+10 % rezerva')
     expect(modal(page)).to_contain_text('lze vyrobit: 7 ks')
     expect(modal(page).locator('.photos img')).to_have_count(1)
     page.screenshot(path=os.path.join(OUT, '09-detail-produktu.png'))
@@ -433,7 +434,7 @@ def _(page, base, **k):
     expect(modal(page)).to_contain_text('lze vyrobit: 5 ks')
     rows = table(base, 'Výdeje produktů')
     assert len(rows) == 1 and rows[0]['Kusů'] == 2 and rows[0]['Prodejní cena celkem'] == 798, rows
-    assert rows[0]['Náklady/ks'] == 227, rows
+    assert rows[0]['Náklady/ks'] == 229, rows
     items = {r['ID']: r for r in table(base, 'Položky')}
     assert [items['P-0002']['Stav'], items['P-0003']['Stav'], items['P-0004']['Stav']] == [16, 5, 9], items
     modal(page).locator('.banner button:has-text("Vrátit zpět")').click()

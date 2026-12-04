@@ -31,3 +31,8 @@ Po nasazení apku na telefonu zavři a znovu otevři, aby se načetla nová verz
 - „📷 Naskladnit" a „📷 Vydat" otevřou rovnou dialog pro nalezenou položku.
 - U pole EAN ve formuláři a ve výběru položky do produktu je také 📷.
 - Kamera se používá jen po klepnutí na 📷 a vypne se po každém kódu. Drž telefon 15–25 cm od štítku, kód nech uvnitř rámečku, při slabém světle zapni baterku.
+
+## Aktualizace: rezerva materiálu
+
+Nahraď `Core.gs` a `Code.gs` v Apps Scriptu, spusť `setup` (přidá řádek „Rezerva materiálu (%)" do listu `Nastavení`) a udělej novou verzi nasazení. Na GitHub nahraj nové soubory z `web/`.
+Procento se mění v Nastavení → Práce a materiál (výchozí 10 %).

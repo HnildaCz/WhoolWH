@@ -379,6 +379,17 @@ var Core = (function () {
     return toStockQty(item, catUnit, qty, u);
   }
 
+  // Kategorie, u kterých se k potřebě materiálu na 1 kus připočítává rezerva (v procentech z Nastavení).
+  var RESERVE_CATS = ['vlna', 'vyplen'];
+  var DEFAULT_RESERVE = 10;
+
+  /** Násobitel potřeby materiálu: 1 + procento / 100 pro kategorie s rezervou, jinak 1. */
+  function reserveFactor(cat, pct) {
+    var p = Number(pct);
+    if (!(p > 0) || RESERVE_CATS.indexOf(cat) < 0) return 1;
+    return 1 + p / 100;
+  }
+
   var PRODUCT_NAME_MAX = 100, PRODUCT_NOTE_MAX = 500, PRODUCT_MAX_LINES = 60;
 
   /**
@@ -436,7 +447,7 @@ var Core = (function () {
    * Cena produktu. batchesByItem: { id: [dávky se zbývajícím množstvím] }; položka může mít lastPrice (cena poslední dávky).
    * Cena za jednotku skladu = průměr dávek skladem, jinak cena poslední dávky, jinak bez ceny.
    */
-  function productCost(product, itemsById, batchesByItem, units, defaultRate) {
+  function productCost(product, itemsById, batchesByItem, units, defaultRate, reservePct) {
     var material = 0, complete = true, lines = [];
     product.lines.forEach(function (l) {
       var it = itemsById[l.item];
@@ -446,9 +457,10 @@ var Core = (function () {
         up = averageUnitPrice(batchesByItem[l.item] || []);
         if (up === null && it.lastPrice !== '' && it.lastPrice !== null && it.lastPrice !== undefined) up = Number(it.lastPrice);
       }
-      var cost = sq !== null && up !== null ? round2(sq * up) : null;
+      var f = it ? reserveFactor(it.cat, reservePct) : 1;
+      var cost = sq !== null && up !== null ? round2(sq * f * up) : null;
       if (cost === null) complete = false; else material += cost;
-      lines.push({ item: l.item, qty: l.qty, unit: l.unit, stockQty: sq, unitPrice: up, cost: cost });
+      lines.push({ item: l.item, qty: l.qty, unit: l.unit, stockQty: sq, unitPrice: up, cost: cost, factor: f });
     });
     var rate = product.rate !== null && product.rate !== undefined && product.rate !== '' ? Number(product.rate) : (Number(defaultRate) || 0);
     var labor = round2((Number(product.hours) || 0) * rate);
@@ -456,16 +468,20 @@ var Core = (function () {
     return { lines: lines, material: material, labor: labor, rate: rate, total: round2(material + labor), complete: complete };
   }
 
-  /** Kolik kusů lze vyrobit z aktuálního skladu (0, když cokoli chybí nebo nejde přepočítat). */
-  function producible(product, itemsById, units) {
+  /**
+   * Kolik kusů lze vyrobit z aktuálního skladu (0, když cokoli chybí nebo nejde přepočítat).
+   * U vlny a výplně se potřeba na kus zvětší o rezervu (reservePct); výsledek se zaokrouhluje vždy dolů na celé kusy.
+   */
+  function producible(product, itemsById, units, reservePct) {
     if (!product.lines.length) return 0;
     var min = Infinity;
     for (var i = 0; i < product.lines.length; i++) {
       var l = product.lines[i];
       var sq = lineStockQty(l, itemsById, units);
       if (sq === null || sq <= 0) return 0;
-      var have = Number(itemsById[l.item].stav) || 0;
-      min = Math.min(min, Math.floor((have + EPS) / sq));
+      var it = itemsById[l.item];
+      var have = Number(it.stav) || 0;
+      min = Math.min(min, Math.floor((have + EPS) / (sq * reserveFactor(it.cat, reservePct))));
     }
     return isFinite(min) ? min : 0;
   }
@@ -618,7 +634,7 @@ var Core = (function () {
     toStockQty: toStockQty, makeBatch: makeBatch, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
     fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
     recipeQty: recipeQty, validateProduct: validateProduct, lineStockQty: lineStockQty, productCost: productCost,
-    producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
+    reserveFactor: reserveFactor, RESERVE_CATS: RESERVE_CATS, DEFAULT_RESERVE: DEFAULT_RESERVE, producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
     validatePieces: validatePieces, validateSalePrice: validateSalePrice,
     PRODUCT_NAME_MAX: PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX: PRODUCT_NOTE_MAX,
     searchItems: searchItems, isLow: isLow, describe: describe,

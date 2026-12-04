@@ -27,6 +27,7 @@ const RECIPE_HEADERS = ['ID produktu', 'ID položky', 'Množství', 'Jednotka'];
 const VERSION_HEADERS = ['Čas', 'ID produktu', 'Verze', 'Změna', 'Data'];
 const PISSUE_HEADERS = ['ID výdeje', 'Čas', 'ID produktu', 'Název', 'Kusů', 'Materiál/ks', 'Práce/ks', 'Náklady/ks', 'Náklady celkem', 'Prodejní cena/ks', 'Prodejní cena celkem', 'Stav', 'Detail'];
 const RATE_KEY = 'Hodinová sazba';
+const RESERVE_KEY = 'Rezerva materiálu (%)';
 const MAX_PRODUCT_PHOTOS = 5;
 
 const FOLDER_NAME = 'Sklad vlny - fotky';
@@ -630,7 +631,7 @@ function getState_() {
     items: readItems_().map(publicItem_),
     batches: readBatches_().filter(function (b) { return b.left > 0; }).map(publicBatch_),
     products: readProducts_().map(publicProduct_),
-    settings: { rate: readRate_() }
+    settings: { rate: readRate_(), reserve: readReserve_() }
   };
 }
 
@@ -881,31 +882,55 @@ function batchesByItem_() {
   return m;
 }
 
-function ensureRateSetting_() {
-  const sh = sheet_(SH.SETTINGS);
+function readSetting_(key) {
   const rows = readRows_(SH.SETTINGS, 2);
-  if (!rows.some(function (r) { return str_(r[0]) === RATE_KEY; })) sh.appendRow([RATE_KEY, 0]);
+  for (let i = 0; i < rows.length; i++) {
+    if (str_(rows[i][0]) === key) return { row: i + 2, value: rows[i][1] };
+  }
+  return null;
+}
+
+function writeSetting_(key, value) {
+  const cur = readSetting_(key);
+  if (cur) sheet_(SH.SETTINGS).getRange(cur.row, 2).setValue(value);
+  else sheet_(SH.SETTINGS).appendRow([key, value]);
+}
+
+function ensureRateSetting_() {
+  if (!readSetting_(RATE_KEY)) writeSetting_(RATE_KEY, 0);
+  if (!readSetting_(RESERVE_KEY)) writeSetting_(RESERVE_KEY, Core.DEFAULT_RESERVE);
 }
 
 function readRate_() {
-  const rows = readRows_(SH.SETTINGS, 2);
-  for (let i = 0; i < rows.length; i++) {
-    if (str_(rows[i][0]) === RATE_KEY) { const n = Number(rows[i][1]); return isNaN(n) ? 0 : n; }
-  }
-  return 0;
+  const c = readSetting_(RATE_KEY);
+  const n = c ? Number(c.value) : 0;
+  return isNaN(n) ? 0 : n;
+}
+
+// rezerva materiálu v % (vlna, výplň); když řádek chybí nebo je prázdný, platí výchozí hodnota
+function readReserve_() {
+  const c = readSetting_(RESERVE_KEY);
+  if (!c || c.value === '' || c.value === null) return Core.DEFAULT_RESERVE;
+  const n = Number(c.value);
+  return isNaN(n) ? Core.DEFAULT_RESERVE : n;
 }
 
 function settingsSet_(req) {
-  const n = Core.parseNumber(req.rate);
-  if (isNaN(n) || n < 0 || n > 1e6) throw new Error('Hodinová sazba musí být číslo od 0.');
-  const sh = sheet_(SH.SETTINGS);
-  const rows = readRows_(SH.SETTINGS, 2);
-  let done = false;
-  for (let i = 0; i < rows.length; i++) {
-    if (str_(rows[i][0]) === RATE_KEY) { sh.getRange(i + 2, 2).setValue(Core.round2(n)); done = true; break; }
+  const hasRate = req.rate !== undefined && req.rate !== null;
+  const hasReserve = req.reserve !== undefined && req.reserve !== null;
+  if (!hasRate && !hasReserve) throw new Error('Není co ukládat.');
+  let rate = null, reserve = null;
+  if (hasRate) {
+    rate = Core.parseNumber(req.rate);
+    if (isNaN(rate) || rate < 0 || rate > 1e6) throw new Error('Hodinová sazba musí být číslo od 0.');
   }
-  if (!done) sh.appendRow([RATE_KEY, Core.round2(n)]);
-  return { ok: true, settings: { rate: Core.round2(n) } };
+  if (hasReserve) {
+    reserve = Core.parseNumber(req.reserve);
+    if (isNaN(reserve) || reserve < 0 || reserve > 100) throw new Error('Rezerva materiálu musí být číslo od 0 do 100 (%).');
+  }
+  if (hasRate) writeSetting_(RATE_KEY, Core.round2(rate));
+  if (hasReserve) writeSetting_(RESERVE_KEY, Core.round2(reserve));
+  return { ok: true, settings: { rate: readRate_(), reserve: readReserve_() } };
 }
 
 function readProducts_() {
@@ -1067,7 +1092,7 @@ function productIssue_(req) {
     }).join('; ') + '.', { missing: needs.missing });
   }
   const rate = readRate_();
-  const cost = Core.productCost(p, byId, batchesByItem_(), units, rate);
+  const cost = Core.productCost(p, byId, batchesByItem_(), units, rate, readReserve_());
   const id = allocId_('VP', readProductIssues_().map(function (x) { return x.id; }));
   const note = id + ' ' + p.id + ' ' + p.name + ' ×' + pc.pieces;
   needs.needs.forEach(function (n) {

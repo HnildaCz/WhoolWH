@@ -73,3 +73,11 @@ Rozšíření unit a integračních testů (výpočet ceny, převod g/m/ks, FIFO
 3. Složení produktu se nemění, když se později změní hmotnost nebo návin vlny. Uložené množství (např. 30 m) zůstává přesně takové, jaké bylo zadáno.
    Mění se jen přepočet na klubka při výdeji a ceně (30 m z klubka s návinem 100 m = 0,3 ks, dříve při 60 m = 0,5 ks).
    Množství zadané v klubkách (např. 0,5 ks) zůstává 0,5 ks.
+
+## 14. Dodatek: rezerva materiálu (vlna, výplň)
+Na každý kus produktu se u vlny a výplně počítá o procento navíc (výchozí 10 %, nastavuje se v Nastavení). Platí jen pro tyto kategorie; oči, háčky, krabičky a obálky zůstávají přesně.
+- **Náklady:** množství vlny a výplně se při výpočtu ceny zvětší o rezervu.
+- **Počet vyrobitelných kusů:** potřeba vlny a výplně na kus se zvětší o rezervu, výsledek se vždy zaokrouhlí dolů na celé kusy.
+- **Odpis ze skladu při vyskladnění:** zůstává přesný podle složení (bez rezervy).
+- Náklady zapsané při vyskladnění do listu `Výdeje produktů` už rezervu obsahují.
+- Rezerva se ukládá v listu `Nastavení` (řádek „Rezerva materiálu (%)"). Když řádek chybí, platí 10 %.

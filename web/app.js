@@ -64,7 +64,8 @@
   function normData(d) {
     var x = d || { categories: [], fields: [], lists: {}, items: [], batches: [] };
     if (!x.products) x.products = [];
-    if (!x.settings) x.settings = { rate: 0 };
+    if (!x.settings) x.settings = { rate: 0, reserve: Core.DEFAULT_RESERVE };
+    if (x.settings.reserve === undefined) x.settings.reserve = Core.DEFAULT_RESERVE;
     return x;
   }
 
@@ -603,15 +604,18 @@
       view.appendChild(card);
     });
 
-    view.appendChild(h('h2', { text: 'Práce' }));
+    view.appendChild(h('h2', { text: 'Práce a materiál' }));
     var rateIn = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(S.data.settings.rate || 0, 2), 'aria-label': 'Hodinová sazba' });
+    var reserveIn = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(reservePct(), 2), 'aria-label': 'Rezerva materiálu' });
     var rateErr = h('div', {});
-    var rateBtn = h('button', { class: 'btn primary', text: 'Uložit sazbu', onclick: function () {
-      act(rateBtn, rateErr, 'settingsSet', { rate: rateIn.value }).then(function (r) { if (r) toast('Sazba uložena.'); });
+    var rateBtn = h('button', { class: 'btn primary', text: 'Uložit', onclick: function () {
+      act(rateBtn, rateErr, 'settingsSet', { rate: rateIn.value, reserve: reserveIn.value }).then(function (r) { if (r) toast('Nastavení uloženo.'); });
     } });
     view.appendChild(h('div', { class: 'card' },
       h('label', { class: 'f' }, h('span', { text: 'Výchozí hodinová sazba (Kč / hod)' }), rateIn),
       h('div', { class: 'muted small', text: 'Platí pro všechny produkty, u konkrétního produktu ji lze přepsat.' }),
+      h('label', { class: 'f' }, h('span', { text: 'Rezerva materiálu u vlny a výplně (%)' }), reserveIn),
+      h('div', { class: 'muted small', text: 'O tolik víc vlny a výplně se počítá na každý produkt do nákladů a do počtu vyrobitelných kusů. Odpis ze skladu při vyskladnění zůstává přesný.' }),
       rateErr, rateBtn));
 
     view.appendChild(h('h2', { text: 'Aplikace' }));
@@ -1212,8 +1216,10 @@
     return m;
   }
 
+  function reservePct() { var r = S.data.settings.reserve; return r === undefined ? Core.DEFAULT_RESERVE : r; }
+
   function costOfProduct(p) {
-    return Core.productCost(p, itemsMap(), batchesMap(), unitsMap(), S.data.settings.rate || 0);
+    return Core.productCost(p, itemsMap(), batchesMap(), unitsMap(), S.data.settings.rate || 0, reservePct());
   }
 
   function lineLabel(l) {
@@ -1260,7 +1266,7 @@
     var im = itemsMap(), um = unitsMap();
     list.forEach(function (p) {
       var c = costOfProduct(p);
-      var can = Core.producible(p, im, um);
+      var can = Core.producible(p, im, um, reservePct());
       box.appendChild(h('div', { class: 'card item', 'data-id': p.id, onclick: function () { openProduct(p.id); } },
         firstPhotoThumb(p),
         h('div', { class: 'grow' },
@@ -1273,7 +1279,8 @@
   function costTable(p) {
     var c = costOfProduct(p);
     var rows = c.lines.map(function (l) {
-      return h('tr', {}, h('td', { text: lineLabel(l) + ' – ' + qtyText(l) }), h('td', { text: l.cost === null ? 'bez ceny' : money(l.cost) }));
+      var res = l.factor > 1 ? ' (+' + Core.fmt(reservePct(), 2) + ' % rezerva)' : '';
+      return h('tr', {}, h('td', { text: lineLabel(l) + ' – ' + qtyText(l) + res }), h('td', { text: l.cost === null ? 'bez ceny' : money(l.cost) }));
     });
     rows.push(h('tr', {}, h('td', { text: 'Materiál' }), h('td', { text: money(c.material) })));
     rows.push(h('tr', {}, h('td', { text: 'Práce (' + Core.fmt(p.hours, 2) + ' h × ' + Core.fmt(c.rate, 2) + ' Kč)' }), h('td', { text: money(c.labor) })));
@@ -1317,8 +1324,8 @@
     body.appendChild(h('h3', { text: 'Složení a náklady' }));
     body.appendChild(ct.node);
     if (!ct.cost.complete) body.appendChild(h('div', { class: 'banner err', text: 'Některé položky nemají cenu, součet je neúplný.' }));
-    var can = Core.producible(p, itemsMap(), unitsMap());
-    body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' }));
+    var can = Core.producible(p, itemsMap(), unitsMap(), reservePct());
+    body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' + (reservePct() > 0 ? ' (u vlny a výplně počítáno s rezervou ' + Core.fmt(reservePct(), 2) + ' %)' : '') }));
     body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
       h('button', { class: 'btn primary grow', text: '− Vyskladnit', onclick: function () { openProductIssue(p); } })));
     body.appendChild(h('div', { class: 'row', style: 'margin-top:10px' },

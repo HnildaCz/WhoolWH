@@ -896,10 +896,10 @@ test('vyskladnění produktu: odečte všechny položky FIFO, zapíše výdej a 
   assert.equal(rows[0]['Prodejní cena/ks'], 399.5);
   assert.equal(rows[0]['Prodejní cena celkem'], 799);
   assert.equal(rows[0]['Práce/ks'], 300);
-  // materiál/ks: vlna 1 ks × 50 + oči 2 × 3 + výplň 100 g × 0,1 + háček 20 = 86
-  assert.equal(rows[0]['Materiál/ks'], 86);
-  assert.equal(rows[0]['Náklady/ks'], 386);
-  assert.equal(rows[0]['Náklady celkem'], 772);
+  // materiál/ks s výchozí rezervou 10 % u vlny a výplně: vlna 1 ks × 50 × 1,1 + oči 2 × 3 + výplň 100 g × 0,1 × 1,1 + háček 20 = 92
+  assert.equal(rows[0]['Materiál/ks'], 92);
+  assert.equal(rows[0]['Náklady/ks'], 392);
+  assert.equal(rows[0]['Náklady celkem'], 784);
   const pohyby = logRows(ctx.b).filter((x) => x['Akce'] === 'výdej produktu');
   assert.equal(pohyby.length, 4);
   assert.ok(pohyby.every((x) => /VP-0001 PR-0001 Medvídek ×2/.test(x['Poznámka'])));
@@ -1069,4 +1069,33 @@ test('EAN lišící se jen úvodními nulami je duplicita i na straně serveru',
   assert.equal(r.ok, false);
   assert.equal(r.code, 'DUP');
   assert.equal(r.dup.type, 'ean');
+});
+
+test('rezerva materiálu: výchozí 10 %, nastavení, vliv na náklady, ne na odpis ze skladu', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  assert.equal(ctx.b.call('state').state.settings.reserve, 10);
+  assert.equal(ctx.b.sheet('Nastavení').table().filter((r) => r['Klíč'] === 'Rezerva materiálu (%)').length, 1);
+  assert.equal(ctx.b.call('settingsSet', { reserve: '0' }).settings.reserve, 0);
+  assert.equal(ctx.b.call('state').state.settings.rate, 0, 'sazba se nezměnila');
+  ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  assert.equal(ctx.b.sheet('Výdeje produktů').table()[0]['Materiál/ks'], 86, 'bez rezervy');
+  assert.equal(ctx.b.call('settingsSet', { reserve: '25', rate: '100' }).settings.reserve, 25);
+  const r = ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  assert.equal(r.ok, true);
+  // odpis zůstává přesný: 2× po 1 klubku vlny a 2× po 100 g výplně
+  assert.equal(r.items.find((i) => i.id === ctx.wool.id).stav, 18);
+  assert.equal(r.items.find((i) => i.id === ctx.fill.id).stav, 300);
+  // po prvním výdeji zbývá 9 ks za 40 a 10 ks za 60 (průměr 50,526): 50,526 × 1,25 + 6 + 10 × 1,25 + 20
+  assert.equal(ctx.b.sheet('Výdeje produktů').table()[1]['Materiál/ks'], 101.66);
+  ['-1', '101', 'abc'].forEach((v) => assert.equal(ctx.b.call('settingsSet', { reserve: v }).ok, false, v));
+  assert.equal(ctx.b.call('settingsSet', {}).ok, false);
+});
+
+test('chybějící řádek rezervy v Nastavení znamená výchozích 10 %', () => {
+  const ctx = setupProducts();
+  const sh = ctx.b.sheet('Nastavení');
+  const row = sh.table().findIndex((r) => r['Klíč'] === 'Rezerva materiálu (%)') + 2;
+  sh.getRange(row, 2).setValue('');
+  assert.equal(ctx.b.call('state').state.settings.reserve, 10);
 });
