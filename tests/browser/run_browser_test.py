@@ -12,6 +12,7 @@ import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
 
+expect.set_options(timeout=10000)  # i pomalejší stroj (CI) stihne odpověď serveru
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, 'out')
 os.makedirs(OUT, exist_ok=True)

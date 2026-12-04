@@ -1059,3 +1059,14 @@ test('produkty vyžadují přihlášení', () => {
   assert.equal(r.ok, false);
   assert.equal(r.code, 'AUTH');
 });
+
+// ===================== krok 3: EAN =====================
+
+test('EAN lišící se jen úvodními nulami je duplicita i na straně serveru', () => {
+  const b = fresh();
+  assert.equal(b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: '10', tvar: 'kulaté' }, ean: '036000291452' }).ok, true);
+  const r = b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: '12', tvar: 'kulaté' }, ean: '0036000291452' });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'DUP');
+  assert.equal(r.dup.type, 'ean');
+});

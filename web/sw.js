@@ -1,6 +1,6 @@
 // Service worker: uloží jen statické soubory apky (rychlý start, instalace na plochu). Data se do cache neukládají.
-const CACHE = 'sklad-vlny-v2';
-const FILES = ['./', 'index.html', 'app.js', 'core.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'sklad-vlny-v3';
+const FILES = ['./', 'index.html', 'app.js', 'core.js', 'scanner.js', 'zxing.min.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

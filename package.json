@@ -6,6 +6,6 @@
   "scripts": {
     "sync": "node scripts/sync.js",
     "test": "node --test \"tests/*.test.js\"",
-    "test:browser": "python3 tests/browser/run_browser_test.py"
+    "test:browser": "python3 tests/browser/run_browser_test.py && python3 tests/browser/run_scanner_test.py"
   }
 }

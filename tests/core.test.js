@@ -517,3 +517,32 @@ test('validatePieces a validateSalePrice', () => {
   assert.ok(Core.validateSalePrice('-5').error);
   assert.ok(Core.validateSalePrice('abc').error);
 });
+
+// ---------- krok 3: EAN ----------
+
+test('eanKey: bez mezer a úvodních nul, nečíselné hodnoty beze změny', () => {
+  assert.equal(Core.eanKey('0123456789012'), '123456789012');
+  assert.equal(Core.eanKey('123456789012'), '123456789012');
+  assert.equal(Core.eanKey(' 8590 1234 5678 '), '859012345678');
+  assert.equal(Core.eanKey('000'), '0');
+  assert.equal(Core.eanKey(''), '');
+  assert.equal(Core.eanKey('AB-12'), 'AB-12');
+});
+
+test('findByEan: UPC-A a EAN-13 s nulou jsou tentýž kód, prázdný kód nic nenajde', () => {
+  const list = [mkItem('P-0001', 'oci', {}, 1, { ean: '123456789012' }), mkItem('P-0002', 'oci', {}, 1, { ean: '' }), mkItem('P-0003', 'oci', {}, 1, { ean: '8594000000017' })];
+  assert.equal(Core.findByEan(list, '0123456789012').id, 'P-0001');
+  assert.equal(Core.findByEan(list, '123456789012').id, 'P-0001');
+  assert.equal(Core.findByEan(list, '8594000000017').id, 'P-0003');
+  assert.equal(Core.findByEan(list, '8594000000018'), null);
+  assert.equal(Core.findByEan(list, ''), null);
+  assert.equal(Core.findByEan(list, '  '), null);
+});
+
+test('findDuplicate: EAN lišící se jen úvodními nulami je duplicita', () => {
+  const other = mkItem('P-0009', 'oci', { barva: 'modrá', velikost: 8, tvar: 'kulaté' }, 1, { ean: '123456789012' });
+  const d = Core.findDuplicate([other], fieldsByCat, 'oci', { barva: 'černá', velikost: 10, tvar: 'kulaté' }, '0123456789012', null);
+  assert.equal(d.type, 'ean');
+  assert.equal(d.item.id, 'P-0009');
+  assert.equal(Core.findDuplicate([other], fieldsByCat, 'oci', { barva: 'černá', velikost: 10, tvar: 'kulaté' }, '', null), null);
+});

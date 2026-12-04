@@ -196,13 +196,29 @@ var Core = (function () {
    * items: [{ id, cat, ean, vals }]   fieldsByCat: { cat: [pole] }
    * Vrací { type: 'pole'|'ean', item } nebo null.
    */
+  /** Klíč EAN pro porovnání: bez mezer a bez úvodních nul (UPC-A se často čte jako EAN-13 s nulou navíc). */
+  function eanKey(v) {
+    var e = str(v).replace(/\s+/g, '');
+    return /^\d+$/.test(e) ? (e.replace(/^0+/, '') || '0') : e;
+  }
+
+  /** Najde položku podle EAN (porovnání přes eanKey) nebo null. */
+  function findByEan(items, code) {
+    var k = eanKey(code);
+    if (k === '') return null;
+    for (var i = 0; i < items.length; i++) {
+      if (eanKey(items[i].ean) === k) return items[i];
+    }
+    return null;
+  }
+
   function findDuplicate(items, fieldsByCat, cat, values, ean, excludeId) {
     var key = itemKey(cat, fieldsByCat[cat] || [], values);
-    var e = str(ean);
+    var e = eanKey(ean);
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (excludeId && it.id === excludeId) continue;
-      if (e !== '' && str(it.ean) === e) return { type: 'ean', item: it };
+      if (e !== '' && eanKey(it.ean) === e) return { type: 'ean', item: it };
     }
     for (var j = 0; j < items.length; j++) {
       var it2 = items[j];
@@ -597,7 +613,7 @@ var Core = (function () {
     str: str, round6: round6, round2: round2, fold: fold, parseNumber: parseNumber, fmt: fmt, isInt: isInt, isRid: isRid,
     headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, slugify: slugify,
     validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
-    itemKey: itemKey, findDuplicate: findDuplicate,
+    itemKey: itemKey, findDuplicate: findDuplicate, eanKey: eanKey, findByEan: findByEan,
     totals: totals, categoryTotals: categoryTotals,
     toStockQty: toStockQty, makeBatch: makeBatch, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
     fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,

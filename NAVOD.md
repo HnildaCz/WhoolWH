@@ -21,3 +21,13 @@ Po úpravě `shared/core.js` spusť `npm run sync` a znovu vlož `Core.gs`.
 3. Nasadit → Spravovat nasazení → Upravit → Nová verze.
 4. Na mobilu otevři apku a obnov ji (případně ji jednou zavři a znovu otevři, aby se načetla nová verze).
 5. V Nastavení → Práce zadej hodinovou sazbu.
+
+## Aktualizace na krok 3 (čtečka kódů)
+
+Backend se nemění, stačí nahrát nové soubory z `web/` na GitHub (přibyly `scanner.js` a `zxing.min.js`).
+Po nasazení apku na telefonu zavři a znovu otevři, aby se načetla nová verze.
+
+- Tlačítko 📷 u hledání otevře detail položky podle EAN. Neznámý kód nabídne založení nové položky.
+- „📷 Naskladnit" a „📷 Vydat" otevřou rovnou dialog pro nalezenou položku.
+- U pole EAN ve formuláři a ve výběru položky do produktu je také 📷.
+- Kamera se používá jen po klepnutí na 📷 a vypne se po každém kódu. Drž telefon 15–25 cm od štítku, kód nech uvnitř rámečku, při slabém světle zapni baterku.

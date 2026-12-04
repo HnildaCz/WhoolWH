@@ -462,7 +462,12 @@
       });
     }
     var low = h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: S.f.low, onchange: function (e) { S.f.low = e.target.checked; renderList(); } }), 'Jen nízký stav');
-    view.appendChild(q); view.appendChild(chips); view.appendChild(filters); view.appendChild(low);
+    var scanBtn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Skenovat kód', title: 'Skenovat kód', text: '📷', onclick: function () { scanFor('find'); } });
+    view.appendChild(h('div', { class: 'row lineq' }, q, scanBtn));
+    view.appendChild(h('div', { class: 'row', style: 'margin:6px 0' },
+      h('button', { class: 'btn small grow', text: '📷 Naskladnit', onclick: function () { scanFor('receive'); } }),
+      h('button', { class: 'btn small grow', text: '📷 Vydat', onclick: function () { scanFor('issue'); } })));
+    view.appendChild(chips); view.appendChild(filters); view.appendChild(low);
     view.appendChild(h('div', { id: 'totals', class: 'totals' }));
     view.appendChild(h('div', { id: 'list' }));
     view.appendChild(h('button', { class: 'fab', 'aria-label': 'Nová položka', title: 'Nová položka', text: '＋', onclick: function () { openCreate(); } }));
@@ -810,7 +815,7 @@
       var holder = h('div', {});
       var form = null;
       var stockBox = h('div', { class: 'card' });
-      var ean = h('input', { type: 'text', inputmode: 'numeric', value: '', maxlength: '40', placeholder: 'nepovinné' });
+      var ean = h('input', { type: 'text', inputmode: 'numeric', value: pre.ean || '', maxlength: '40', placeholder: 'nepovinné' });
       var min = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'nepovinné' });
       var photo = photoPicker('');
       var err = h('div', {});
@@ -876,7 +881,7 @@
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Kategorie' }), cat));
       body.appendChild(similar);
       body.appendChild(holder);
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'EAN (čárový kód)' }), ean));
+      body.appendChild(eanLabel('EAN (čárový kód)', ean, ''));
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Minimum zásob (upozornění)' }), min));
       body.appendChild(photo.node);
       body.appendChild(stockBox);
@@ -928,7 +933,7 @@
       } });
       body.appendChild(h('p', { class: 'muted small', text: 'Kategorii nelze měnit. Stav se mění naskladněním, výdejem nebo opravou stavu.' }));
       body.appendChild(form.node);
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'EAN' }), ean));
+      body.appendChild(eanLabel('EAN', ean, it.id));
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Minimum zásob' }), min));
       body.appendChild(photo.node);
       body.appendChild(err); body.appendChild(btn);
@@ -1147,6 +1152,52 @@
         else { S.flash = { id: it.id, text: r.queued ? 'Vyskladnění čeká na odeslání.' : 'Celá zásoba vyskladněna.' }; refreshDetail(); }
       }).catch(function (e) { toast(e.message || 'Akci se nepodařilo provést.', 'err'); });
     });
+  }
+
+  // ====================== čtečka kódů ======================
+
+  // vrací Promise s naskenovaným kódem, nebo null (zrušeno / chyba, ta se ukáže jako hláška)
+  function scanCode(title) {
+    return Scanner.scan({ title: title }).then(function (r) {
+      if (r.error) { toast(r.error, 'err'); return null; }
+      return r.code || null;
+    });
+  }
+
+  function offerCreateWithEan(code) {
+    choose('EAN není ve skladu', 'Kód ' + code + ' ve skladu není. Založit novou položku s tímto EAN?', [
+      { label: 'Založit novou položku', value: 'new', cls: 'primary' }, { label: 'Zrušit', value: null }
+    ]).then(function (v) { if (v === 'new') openCreate({ ean: code }); });
+  }
+
+  // mode: 'find' (otevře detail), 'receive' (naskladnění), 'issue' (výdej)
+  function scanFor(mode) {
+    var title = mode === 'receive' ? 'Naskenuj kód pro naskladnění' : (mode === 'issue' ? 'Naskenuj kód pro výdej' : 'Naskenuj kód položky');
+    scanCode(title).then(function (code) {
+      if (!code) return;
+      var it = Core.findByEan(S.data.items, code);
+      if (!it) {
+        if (mode === 'issue') { toast('Položka s EAN ' + code + ' není ve skladu, nelze vydat.', 'err'); return; }
+        offerCreateWithEan(code);
+        return;
+      }
+      if (mode === 'receive') openReceive(it);
+      else if (mode === 'issue') openIssue(it);
+      else openDetail(it.id);
+    });
+  }
+
+  // pole EAN s tlačítkem skeneru
+  function eanLabel(text, input, excludeId) {
+    var btn = h('button', { type: 'button', class: 'btn small', 'aria-label': 'Skenovat EAN', text: '📷', onclick: function () {
+      scanCode('Naskenuj EAN položky').then(function (code) {
+        if (!code) return;
+        input.value = code;
+        var ex = Core.findByEan(S.data.items, code);
+        if (ex && ex.id !== excludeId) toast('Tento EAN už má položka ' + itemTitle(ex) + '.', 'err');
+      });
+    } });
+    return h('label', { class: 'f' }, h('span', { text: text }), h('div', { class: 'row lineq' }, input, btn));
   }
 
   // ====================== produkty ======================
@@ -1517,7 +1568,16 @@
         });
       };
       q.addEventListener('input', draw); catSel.addEventListener('change', draw);
-      body.appendChild(q); body.appendChild(catSel); body.appendChild(list);
+      var scanB = h('button', { type: 'button', class: 'btn', 'aria-label': 'Skenovat kód', title: 'Skenovat kód', text: '📷', onclick: function () {
+        scanCode('Naskenuj kód položky').then(function (code) {
+          if (!code) return;
+          var it = Core.findByEan(S.data.items, code);
+          if (!it) { toast('Položka s EAN ' + code + ' není ve skladu.', 'err'); return; }
+          if (exclude.indexOf(it.id) >= 0) { toast('Tato položka už je ve složení.', 'err'); return; }
+          m.close(); onPick(it);
+        });
+      } });
+      body.appendChild(h('div', { class: 'row lineq' }, q, scanB)); body.appendChild(catSel); body.appendChild(list);
       draw();
       setTimeout(function () { q.focus(); }, 50);
     });
