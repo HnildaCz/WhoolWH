@@ -584,7 +584,14 @@
           h('button', { class: 'btn small', text: 'Upravit', onclick: function () { openEditField(f); } })));
       });
       card.appendChild(h('div', { class: 'spacer' }));
-      card.appendChild(h('button', { class: 'btn small', text: '＋ Přidat pole', onclick: function () { openAddField(c); } }));
+      card.appendChild(h('div', { class: 'row' },
+        h('button', { class: 'btn small', text: '＋ Přidat pole', onclick: function () { openAddField(c); } }),
+        h('button', { class: 'btn small ghost', text: 'Smazat kategorii', onclick: function () {
+          choose('Smazat kategorii?', 'Kategorie „' + c.name + '“ zmizí i s jejími poli. Jde to jen u prázdné kategorie (bez položek).', [
+            { label: 'Smazat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) {
+            if (a) mutate('categoryDelete', { cat: c.key }).then(function () { toast('Kategorie smazána.'); }).catch(function (e) { toast(e.message, 'err'); });
+          });
+        } })));
       view.appendChild(card);
     });
     view.appendChild(h('button', { class: 'btn block', text: '＋ Nová kategorie', onclick: openAddCategory }));
@@ -794,17 +801,22 @@
       var src = state.dataUrl || (!state.removed && currentId ? thumbUrl(currentId, 400) : '');
       prev.appendChild(src ? h('img', { class: 'bigphoto', src: src, alt: 'Fotka', style: 'cursor:default;max-height:180px' }) : h('div', { class: 'muted small', text: 'Bez fotky' }));
     };
-    file.addEventListener('change', function () {
-      if (!file.files || !file.files[0]) return;
-      resizeImage(file.files[0]).then(function (d) { state.dataUrl = d; state.removed = false; show(); })
-        .catch(function (e) { toast(e.message || 'Fotku se nepodařilo zpracovat.', 'err'); });
-      file.value = '';
+    var cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, 'aria-label': 'Vyfotit' });
+    [file, cam].forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        var f = inp.files && inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        resizeImage(f).then(function (d) { state.dataUrl = d; state.removed = false; show(); })
+          .catch(function (e) { toast(e.message || 'Fotku se nepodařilo zpracovat.', 'err'); });
+      });
     });
     show();
     var node = h('div', { class: 'f' }, h('div', { class: 'muted small', text: 'Fotka (zmenšená na max. 1000 px)' }), prev,
       h('div', { class: 'row', style: 'margin-top:6px' },
-        h('button', { type: 'button', class: 'btn small', text: '📷 Vybrat / vyfotit', onclick: function () { file.click(); } }),
-        h('button', { type: 'button', class: 'btn small ghost', text: 'Odebrat', onclick: function () { state.dataUrl = ''; state.removed = true; show(); } })), file);
+        h('button', { type: 'button', class: 'btn small', text: '📷 Vyfotit', onclick: function () { cam.click(); } }),
+        h('button', { type: 'button', class: 'btn small', text: '🖼 Z galerie', onclick: function () { file.click(); } }),
+        h('button', { type: 'button', class: 'btn small ghost', text: 'Odebrat', onclick: function () { state.dataUrl = ''; state.removed = true; show(); } })), file, cam);
     return {
       node: node,
       get: function () { return state.dataUrl ? { photo: state.dataUrl } : (state.removed && currentId ? { removePhoto: true } : {}); }
@@ -1450,17 +1462,22 @@
       });
       if (!total()) prev.appendChild(h('div', { class: 'muted small', text: 'Bez fotek' }));
     };
-    file.addEventListener('change', function () {
-      var f = file.files && file.files[0];
-      file.value = '';
-      if (!f) return;
-      if (total() >= MAX) { toast('Nejvýš ' + MAX + ' fotek.', 'err'); return; }
-      resizeImage(f).then(function (d) { added.push(d); show(); }).catch(function (e) { toast(e.message || 'Fotku se nepodařilo zpracovat.', 'err'); });
+    var cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, 'aria-label': 'Vyfotit' });
+    [file, cam].forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        var f = inp.files && inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        if (total() >= MAX) { toast('Nejvýš ' + MAX + ' fotek.', 'err'); return; }
+        resizeImage(f).then(function (d) { added.push(d); show(); }).catch(function (e) { toast(e.message || 'Fotku se nepodařilo zpracovat.', 'err'); });
+      });
     });
     show();
     return {
       node: h('div', { class: 'f' }, h('div', { class: 'muted small', text: 'Fotky (max. 5, každá zmenšená na 1000 px)' }), prev,
-        h('button', { type: 'button', class: 'btn small', style: 'margin-top:6px', text: '📷 Přidat fotku', onclick: function () { file.click(); } }), file),
+        h('div', { class: 'row', style: 'margin-top:6px' },
+          h('button', { type: 'button', class: 'btn small', text: '📷 Vyfotit', onclick: function () { cam.click(); } }),
+          h('button', { type: 'button', class: 'btn small', text: '🖼 Z galerie', onclick: function () { file.click(); } })), file, cam),
       get: function () { return { photosAdd: added.slice(), photosRemove: removed.slice() }; }
     };
   }

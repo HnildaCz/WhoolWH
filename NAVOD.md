@@ -36,3 +36,9 @@ Po nasazení apku na telefonu zavři a znovu otevři, aby se načetla nová verz
 
 Nahraď `Core.gs` a `Code.gs` v Apps Scriptu, spusť `setup` (přidá řádek „Rezerva materiálu (%)" do listu `Nastavení`) a udělej novou verzi nasazení. Na GitHub nahraj nové soubory z `web/`.
 Procento se mění v Nastavení → Práce a materiál (výchozí 10 %).
+
+## Aktualizace: mazání kategorií a focení
+
+- Nastavení → u každé kategorie je „Smazat kategorii". Jde to jen u prázdné kategorie (bez položek); její pole se smažou s ní. Vlna a Výplň se mazat nedají.
+- U fotky jsou dvě tlačítka: „📷 Vyfotit" (rovnou fotoaparát) a „🖼 Z galerie".
+- Nahraď `Code.gs` v Apps Scriptu a udělej novou verzi nasazení. `setup` spouštět nemusíš. Na GitHub nahraj nové soubory z `web/`. Po nahrání může PWA na telefonu načíst novou verzi až po zavření a znovuotevření aplikace.

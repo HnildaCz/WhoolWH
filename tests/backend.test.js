@@ -1099,3 +1099,26 @@ test('chybějící řádek rezervy v Nastavení znamená výchozích 10 %', () =
   sh.getRange(row, 2).setValue('');
   assert.equal(ctx.b.call('state').state.settings.reserve, 10);
 });
+
+test('smazání kategorie: jen prázdná, pole zmizí s ní, vlna a výplň chráněné', () => {
+  const b = fresh();
+  b.call('categoryNew', { name: 'Šňůry', unit: 'ks' });
+  b.call('fieldNew', { cat: 'snury', name: 'Tloušťka', type: 'cislo', unit: 'mm' });
+  b.call('fieldNew', { cat: 'snury', name: 'Délka', type: 'cislo', unit: 'm' });
+  const fieldsBefore = b.call('state').state.fields.length;
+  b.call('itemCreate', { cat: 'snury', vals: { tloustka: '2', delka: '10' } });
+  assert.match(b.call('categoryDelete', { cat: 'snury' }).error, /není prázdná/);
+  const id = b.call('state').state.items.find((i) => i.cat === 'snury').id;
+  b.call('itemDelete', { id, mode: 'delete' });
+  const r = b.call('categoryDelete', { cat: 'snury' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(!r.categories.some((c) => c.key === 'snury'));
+  assert.equal(r.fields.length, fieldsBefore - 2);
+  assert.ok(!b.sheet('Kategorie').table().some((x) => x['Klíč'] === 'snury' || Object.values(x).includes('snury')));
+  assert.match(b.call('categoryDelete', { cat: 'snury' }).error, /Kategorie/);
+  assert.match(b.call('categoryDelete', { cat: 'vlna' }).error, /nelze smazat/);
+  assert.match(b.call('categoryDelete', { cat: 'vyplen' }).error, /nelze smazat/);
+  assert.equal(b.call('categoryDelete', { cat: 'obalky' }).ok, true);
+  assert.ok(!b.call('state').state.categories.some((c) => c.key === 'obalky'));
+  assert.equal(b.call('categoryNew', { name: 'Šňůry', unit: 'ks' }).ok, true, 'jde znovu založit');
+});

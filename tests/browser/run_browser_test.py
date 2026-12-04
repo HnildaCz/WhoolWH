@@ -143,6 +143,10 @@ def _(page, base, **k):
 def _(page, **k):
     page.click('button.fab')
     expect(modal(page)).to_contain_text('Nová položka')
+    # focení: samostatné tlačítko otevře rovnou fotoaparát (capture), galerie zvlášť
+    expect(modal(page).locator('input[type=file][capture=environment]')).to_have_count(1)
+    expect(modal(page).locator('button:has-text("📷 Vyfotit")')).to_be_visible()
+    expect(modal(page).locator('button:has-text("Z galerie")')).to_be_visible()
     lab(page, 'Kategorie').select_option('vlna')
     lab(page, 'Značka').select_option('Drops')
     lab(page, 'Barva').select_option('bílá')
@@ -319,6 +323,14 @@ def _(page, base, **k):
     expect(page.locator('.card b', has_text='Šňůry')).to_be_visible()
     assert 'Složení' in table(base, 'Položky')[0] or True
     page.screenshot(path=os.path.join(OUT, '07-nastaveni.png'))
+    # prázdnou kategorii lze smazat, neprázdnou ne
+    page.locator('.card', has_text='Šňůry').locator('button:has-text("Smazat kategorii")').click()
+    page.locator('.modal').last.locator('button:has-text("Smazat")').click()
+    expect(page.locator('.toast', has_text='Kategorie smazána')).to_be_visible()
+    expect(page.locator('.card b', has_text='Šňůry')).to_have_count(0)
+    page.locator('.card', has_text='Oči').locator('button:has-text("Smazat kategorii")').first.click()
+    page.locator('.modal').last.locator('button:has-text("Smazat")').click()
+    expect(page.locator('.toast.err', has_text='není prázdná')).to_be_visible()
 
 
 @step('bez připojení se změna uloží do fronty a po obnovení spojení se odešle')
@@ -390,7 +402,7 @@ def _(page, **k):
     add_line(page, 'kulaté', '2')
     add_line(page, 'prémiový', '1')
     lab(page, 'Hodiny práce').fill('2')
-    modal(page).locator('input[type=file]').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
+    modal(page).locator('input[type=file]:not([capture])').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
     expect(modal(page).locator('.photos img')).to_have_count(1)
     expect(modal(page)).to_contain_text('229 Kč')           # 0,5 ks × 40 × 1,1 + 2 × 2 + 1 × 3 + 2 h × 100
     page.screenshot(path=os.path.join(OUT, '08-editor-produktu.png'))

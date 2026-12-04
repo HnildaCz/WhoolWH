@@ -161,6 +161,7 @@ function dispatch_(req) {
     case 'setStock': return setStock_(req);
     case 'undo': return undo_(req);
     case 'categoryNew': return categoryNew_(req);
+    case 'categoryDelete': return categoryDelete_(req);
     case 'fieldNew': return fieldNew_(req);
     case 'fieldEdit': return fieldEdit_(req);
     case 'listAdd': return listAdd_(req);
@@ -1179,6 +1180,20 @@ function categoryNew_(req) {
   sheet_(SH.CATS).appendRow([key, name, unit, order, 'ano']);
   configChanged_();
   return Object.assign({ ok: true, key: key }, configOut_());
+}
+
+const PROTECTED_CATS = ['vlna', 'vyplen']; // používá je výpočet produktů (návin, rezerva)
+
+function categoryDelete_(req) {
+  const cat = categoryOrFail_(req.cat);
+  if (PROTECTED_CATS.indexOf(cat.key) >= 0) throw new Error('Kategorii ' + cat.name + ' nelze smazat, aplikace s ní počítá u produktů.');
+  const count = readItems_().filter(function (it) { return it.cat === cat.key; }).length;
+  if (count) throw new Error('Kategorie není prázdná (položek: ' + count + '). Nejdřív smaž její položky.');
+  const rows = readFields_().filter(function (x) { return x.cat === cat.key; }).map(function (x) { return x.row; }).sort(function (a, b) { return b - a; });
+  rows.forEach(function (r) { sheet_(SH.FIELDS).deleteRow(r); });
+  sheet_(SH.CATS).deleteRow(cat.row);
+  configChanged_();
+  return Object.assign({ ok: true, deleted: cat.key }, configOut_());
 }
 
 function fieldNew_(req) {
