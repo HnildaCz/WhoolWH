@@ -1122,3 +1122,38 @@ test('smazání kategorie: jen prázdná, pole zmizí s ní, vlna a výplň chr�
   assert.ok(!b.call('state').state.categories.some((c) => c.key === 'obalky'));
   assert.equal(b.call('categoryNew', { name: 'Šňůry', unit: 'ks' }).ok, true, 'jde znovu založit');
 });
+
+test('kategorie s vlastní jednotkou (m): desetinná množství, výdej, složení produktu, náklady a vyrobitelné kusy', () => {
+  const b = fresh();
+  const c = b.call('categoryNew', { name: 'Šňůra', unit: 'm' });
+  assert.equal(c.ok, true, JSON.stringify(c));
+  assert.equal(c.categories.find((x) => x.key === 'snura').unit, 'm');
+  assert.equal(b.sheet('Kategorie').table().find((x) => Object.values(x).includes('snura'))['Jednotka'] !== undefined, true);
+  const it = b.call('itemCreate', { cat: 'snura', vals: {}, initial: { qty: '10,5', priceTotal: '105', date: '2026-01-01' } });
+  assert.equal(it.ok, true, JSON.stringify(it));
+  assert.equal(it.item.stav, 10.5);
+  assert.equal(it.batches[0].unitPrice, 10);
+  assert.match(b.call('receive', { id: it.item.id, qty: '2', price: '5', date: '2026-01-02' }).error, /celé dávky/i);
+  assert.equal(b.call('receive', { id: it.item.id, qty: '1,5', priceTotal: '30', date: '2026-01-02' }).ok, true);
+  assert.equal(b.call('issue', { id: it.item.id, qty: '2,5' }).item.stav, 9.5);
+  assert.match(b.call('issue', { id: it.item.id, qty: '1', unit: 'ks' }).error, /jednotce m/);
+  const p = b.call('productCreate', { name: 'Taška', hours: '0', lines: [{ item: it.item.id, qty: '0,5', unit: 'm' }] });
+  assert.equal(p.ok, true, JSON.stringify(p));
+  assert.match(b.call('productCreate', { name: 'X', lines: [{ item: it.item.id, qty: '1', unit: 'ks' }] }).error || JSON.stringify(b.call('productCreate', { name: 'X', lines: [{ item: it.item.id, qty: '1', unit: 'ks' }] })), /jednotce m/);
+  const r = b.call('productIssue', { id: p.product.id, pieces: '2' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.items.find((i) => i.id === it.item.id).stav, 8.5);
+  // starý list bez jednotky nebo s neplatnou jednotkou se bere jako ks
+  const sh = b.sheet('Kategorie');
+  const row = sh.table().findIndex((x) => Object.values(x).includes('snura')) + 2;
+  sh.getRange(row, 3).setValue('=EVIL');
+  assert.equal(b.call('state').state.categories.find((x) => x.key === 'snura').unit, 'ks');
+});
+
+test('nová kategorie: neplatná jednotka se odmítne, bez jednotky je ks, ks/g se sjednotí', () => {
+  const b = fresh();
+  ['=SUM(1)', '5m', 'dlouhá jednotka', '+x'].forEach((u) => assert.match(b.call('categoryNew', { name: 'T' + u.length, unit: u }).error, /Neplatná jednotka/, u));
+  assert.equal(b.call('categoryNew', { name: 'Bez' }).categories.find((x) => x.key === 'bez').unit, 'ks');
+  assert.equal(b.call('categoryNew', { name: 'Gramy2', unit: 'G' }).categories.find((x) => x.key === 'gramy2').unit, 'g');
+  assert.equal(b.call('categoryNew', { name: 'Role', unit: 'role' }).categories.find((x) => x.key === 'role').unit, 'role');
+});

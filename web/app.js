@@ -109,7 +109,7 @@
   }
 
   function stockText(it) {
-    return Core.fmt(it.stav, unitOf(it) === 'g' ? 1 : 2) + ' ' + unitOf(it);
+    return Core.fmt(it.stav, unitOf(it) !== 'ks' ? 1 : 2) + ' ' + unitOf(it);
   }
 
   function thumbUrl(id, size) { return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + (size || 200); }
@@ -493,7 +493,7 @@
     var parts = [t.items + ' ' + (t.items === 1 ? 'položka' : (t.items >= 2 && t.items <= 4 ? 'položky' : 'položek'))];
     if (S.f.cat) {
       var c = catOf(S.f.cat);
-      parts.push(Core.fmt(t.stav, c && c.unit === 'g' ? 1 : 2) + ' ' + (c ? c.unit : 'ks'));
+      parts.push(Core.fmt(t.stav, c && c.unit !== 'ks' ? 1 : 2) + ' ' + (c ? c.unit : 'ks'));
     }
     if (t.g > 0 && (!S.f.cat || S.f.cat === 'vlna' || S.f.cat === 'vyplen')) parts.push('celkem ' + Core.fmt(t.g, 1) + ' g');
     if (t.m > 0) parts.push('celkem ' + Core.fmt(t.m, 1) + ' m');
@@ -521,7 +521,7 @@
         h('div', { class: 'title', text: itemTitle(it) }),
         h('div', { class: 'sub' }, h('span', { class: 'tag', text: cat ? cat.name : it.cat }), itemSub(it)),
         extra.length ? h('div', { class: 'sub', text: extra.join(' · ') }) : null),
-      h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) === 'g' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }),
+      h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) !== 'ks' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }),
         Core.isLow(it) ? h('div', { class: 'sub neg', text: 'nízký stav' }) : null));
   }
 
@@ -665,14 +665,19 @@
   function openAddCategory() {
     openModal('Nová kategorie', function (body, m) {
       var name = h('input', { type: 'text', maxlength: '40' });
-      var unit = h('select', {}, h('option', { value: 'ks', text: 'kusy (ks)' }), h('option', { value: 'g', text: 'gramy (g)' }));
+      var UNITS = ['ks', 'g', 'kg', 'm', 'cm', 'ml', 'l', 'balení'];
+      var unit = h('select', { 'aria-label': 'Jednotka' }, UNITS.map(function (u) { return h('option', { value: u, text: u === 'ks' ? 'kusy (ks, jen celá čísla)' : u }); }).concat([h('option', { value: '__own', text: 'Jiná (napíšu vlastní)…' })]));
+      var own = h('input', { type: 'text', maxlength: '10', placeholder: 'např. role', 'aria-label': 'Vlastní jednotka', hidden: true });
+      unit.addEventListener('change', function () { own.hidden = unit.value !== '__own'; if (!own.hidden) own.focus(); });
       var err = h('div', {});
       var btn = h('button', { class: 'btn primary block', text: 'Vytvořit', onclick: function () {
         if (!name.value.trim()) { showErr(err, 'Zadej název.'); return; }
-        act(btn, err, 'categoryNew', { name: name.value.trim(), unit: unit.value }).then(function (r) { if (r) { m.close(); toast('Kategorie vytvořena. Přidej jí pole.'); } });
+        var chosen = unit.value === '__own' ? own.value.trim() : unit.value;
+        if (!Core.normalizeUnit(chosen)) { showErr(err, 'Neplatná jednotka. Použij 1 až 10 znaků, začít musí písmenem (např. m, l, kg, role).'); return; }
+        act(btn, err, 'categoryNew', { name: name.value.trim(), unit: chosen }).then(function (r) { if (r) { m.close(); toast('Kategorie vytvořena. Přidej jí pole.'); } });
       } });
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Název' }), name));
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Stav se vede v' }), unit));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Stav se vede v' }), unit, own, h('div', { class: 'muted small', text: 'Jiná jednotka než ks umožní desetinná čísla (např. 2,5 m). Cena se zadává za celé balení/dávku.' })));
       body.appendChild(err); body.appendChild(btn);
     });
   }
@@ -849,7 +854,7 @@
         form = fieldForm(cat.value, vals);
         holder.appendChild(form.node);
         qtyLabel.textContent = 'Počáteční množství (' + (c ? c.unit : 'ks') + ')';
-        priceLabel.textContent = c && c.unit === 'g' ? 'Cena celé dávky (Kč, s DPH)' : 'Cena za 1 ks (Kč, s DPH)';
+        priceLabel.textContent = c && c.unit !== 'ks' ? 'Cena celé dávky (Kč, s DPH)' : 'Cena za 1 ks (Kč, s DPH)';
       }
       cat.addEventListener('change', function () { build(null); });
       build(pre.vals || null);
@@ -881,10 +886,10 @@
         if (qty.value.trim() !== '') {
           var q = Core.toStockQty({ cat: cat.value, vals: v.values }, c.unit, qty.value, c.unit);
           if (q.error) { showErr(err, q.error); return; }
-          var mb = Core.makeBatch(c.unit, q.qty, c.unit === 'g' ? '' : price.value, c.unit === 'g' ? price.value : '');
+          var mb = Core.makeBatch(c.unit, q.qty, c.unit !== 'ks' ? '' : price.value, c.unit !== 'ks' ? price.value : '');
           if (mb.error) { showErr(err, mb.error); return; }
           fields.initial = { qty: qty.value, date: date.value || todayStr(), supplier: supplier.value.trim() };
-          if (c.unit === 'g') fields.initial.priceTotal = price.value; else fields.initial.price = price.value;
+          if (c.unit !== 'ks') fields.initial.priceTotal = price.value; else fields.initial.price = price.value;
         }
         act(btn, err, 'itemCreate', fields).then(function (r) {
           if (!r) return;
@@ -1002,7 +1007,7 @@
     if (it.min !== '') rows.push(['Minimum', Core.fmt(it.min, 2) + ' ' + unit + (Core.isLow(it) ? ' (pod minimem!)' : '')]);
     var bt = batchesOf(id);
     var avg = Core.averageUnitPrice(bt);
-    if (avg !== null) rows.push(['Průměrná nákupní cena', Core.fmt(avg, unit === 'g' ? 4 : 2) + ' Kč/' + unit]);
+    if (avg !== null) rows.push(['Průměrná nákupní cena', Core.fmt(avg, unit !== 'ks' ? 4 : 2) + ' Kč/' + unit]);
     body.appendChild(h('table', { class: 'kv' }, rows.map(function (r) { return h('tr', {}, h('td', { text: r[0] }), h('td', { text: String(r[1]) })); })));
 
     body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
@@ -1014,7 +1019,7 @@
     bt.slice().sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : Core.idNumber(a.id) - Core.idNumber(b.id)); }).forEach(function (b) {
       body.appendChild(h('div', { class: 'row small', style: 'padding:4px 0;border-bottom:1px solid var(--line)' },
         h('div', { class: 'grow', text: fmtDate(b.date) + (b.supplier ? ' · ' + b.supplier : '') }),
-        h('div', { text: 'zbývá ' + Core.fmt(b.left, 2) + ' z ' + Core.fmt(b.qty, 2) + ' ' + unit + ' · ' + (b.unitPrice === '' ? 'bez ceny' : Core.fmt(b.unitPrice, unit === 'g' ? 4 : 2) + ' Kč/' + unit) })));
+        h('div', { text: 'zbývá ' + Core.fmt(b.left, 2) + ' z ' + Core.fmt(b.qty, 2) + ' ' + unit + ' · ' + (b.unitPrice === '' ? 'bez ceny' : Core.fmt(b.unitPrice, unit !== 'ks' ? 4 : 2) + ' Kč/' + unit) })));
     });
 
     body.appendChild(h('div', { class: 'row', style: 'margin-top:14px' },
@@ -1051,7 +1056,7 @@
   function openReceive(it) {
     var unit = unitOf(it);
     openModal('Naskladnit – ' + itemTitle(it), function (body, m) {
-      var qty = h('input', { type: 'text', inputmode: unit === 'g' ? 'decimal' : 'numeric', 'aria-label': 'Množství' });
+      var qty = h('input', { type: 'text', inputmode: unit !== 'ks' ? 'decimal' : 'numeric', 'aria-label': 'Množství' });
       var price = h('input', { type: 'text', inputmode: 'decimal', 'aria-label': 'Cena' });
       var date = h('input', { type: 'date', value: todayStr() });
       var supplier = h('input', { type: 'text', maxlength: '100' });
@@ -1060,18 +1065,18 @@
       var err = h('div', {});
       var upd = function () {
         var q = Core.parseNumber(qty.value), p = Core.parseNumber(price.value);
-        info.textContent = unit === 'g'
-          ? (q > 0 && p >= 0 ? 'Cena za gram: ' + Core.fmt(p / q, 4) + ' Kč' : '')
+        info.textContent = unit !== 'ks'
+          ? (q > 0 && p >= 0 ? 'Cena za ' + unit + ': ' + Core.fmt(p / q, 4) + ' Kč' : '')
           : (q > 0 && p >= 0 ? 'Celkem: ' + Core.fmt(q * p, 2) + ' Kč' : '');
       };
       qty.addEventListener('input', upd); price.addEventListener('input', upd);
       var btn = h('button', { class: 'btn primary block', text: 'Naskladnit', onclick: function () {
         var q = Core.toStockQty(it, unit, qty.value, unit);
         if (q.error) { showErr(err, q.error); return; }
-        var mb = Core.makeBatch(unit, q.qty, unit === 'g' ? '' : price.value, unit === 'g' ? price.value : '');
+        var mb = Core.makeBatch(unit, q.qty, unit !== 'ks' ? '' : price.value, unit !== 'ks' ? price.value : '');
         if (mb.error) { showErr(err, mb.error); return; }
         var fields = { id: it.id, qty: qty.value, date: date.value || todayStr(), supplier: supplier.value.trim(), note: note.value.trim() };
-        if (unit === 'g') fields.priceTotal = price.value; else fields.price = price.value;
+        if (unit !== 'ks') fields.priceTotal = price.value; else fields.price = price.value;
         act(btn, err, 'receive', fields).then(function (r) {
           if (!r) return;
           m.close();
@@ -1080,7 +1085,7 @@
         });
       } });
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Množství (' + unit + ')' }), qty));
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: unit === 'g' ? 'Cena celé dávky (Kč, s DPH)' : 'Cena za 1 ks (Kč, s DPH)' }), price));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: unit !== 'ks' ? 'Cena celé dávky (Kč, s DPH)' : 'Cena za 1 ks (Kč, s DPH)' }), price));
       body.appendChild(info);
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Datum nákupu' }), date));
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Dodavatel (nepovinné)' }), supplier));
@@ -1101,9 +1106,9 @@
       var seg = h('div', { class: 'row', style: 'margin-bottom:6px' });
       var label = h('span', {});
       var upd = function () {
-        label.textContent = 'Množství (' + (unit === 'g' ? 'g' : mode) + ')';
+        label.textContent = 'Množství (' + (unit !== 'ks' ? unit : mode) + ')';
         var avail = 'Skladem: ' + stockText(it) + (canG ? ' (= ' + Core.fmt(Core.totals(it).g, 1) + ' g)' : '');
-        var q = Core.toStockQty(it, unit, qty.value, unit === 'g' ? 'g' : mode);
+        var q = Core.toStockQty(it, unit, qty.value, unit !== 'ks' ? unit : mode);
         info.textContent = avail + (q.qty ? ' · odečte se ' + Core.fmt(q.qty, 3) + ' ' + unit : '');
         Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) { b.className = 'chip' + (b.getAttribute('data-m') === mode ? ' on' : ''); });
       };
@@ -1114,10 +1119,10 @@
       }
       qty.addEventListener('input', upd);
       var btn = h('button', { class: 'btn primary block', text: 'Vydat', onclick: function () {
-        var q = Core.toStockQty(it, unit, qty.value, unit === 'g' ? 'g' : mode);
+        var q = Core.toStockQty(it, unit, qty.value, unit !== 'ks' ? unit : mode);
         if (q.error) { showErr(err, q.error); return; }
         if (q.qty - it.stav > EPS) { showErr(err, 'Skladem je jen ' + stockText(it) + '.'); return; }
-        act(btn, err, 'issue', { id: it.id, qty: qty.value, unit: unit === 'g' ? 'g' : mode }).then(function (r) {
+        act(btn, err, 'issue', { id: it.id, qty: qty.value, unit: unit !== 'ks' ? unit : mode }).then(function (r) {
           if (!r) return;
           m.close();
           S.flash = { id: it.id, text: r.queued ? 'Výdej čeká na odeslání.' : 'Vydáno ' + Core.fmt(q.qty, 3) + ' ' + unit + '.' };
@@ -1244,7 +1249,7 @@
   function unitChoices(it) {
     var c = catOf(it.cat);
     if (!c) return ['ks'];
-    if (c.unit === 'g') return ['g'];
+    if (c.unit !== 'ks') return [c.unit];
     return it.cat === 'vlna' ? ['ks', 'g', 'm'] : ['ks'];
   }
 
@@ -1588,7 +1593,7 @@
           list.appendChild(h('div', { class: 'card item', onclick: function () { m.close(); onPick(it); } },
             h('div', { class: 'grow' }, h('div', { class: 'title', text: itemTitle(it) }),
               h('div', { class: 'sub', text: (catOf(it.cat) ? catOf(it.cat).name : '') + ' · ' + itemSub(it) })),
-            h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) === 'g' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }))));
+            h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) !== 'ks' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }))));
         });
       };
       q.addEventListener('input', draw); catSel.addEventListener('change', draw);

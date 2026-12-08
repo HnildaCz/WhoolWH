@@ -257,7 +257,7 @@ var Core = (function () {
 
   /**
    * Převod zadaného množství na jednotku skladu.
-   * catUnit: 'ks' | 'g'; unit: co uživatel zadal ('ks' | 'g')
+   * catUnit: 'ks' (celá čísla) nebo jiná jednotka (g, m, l … desetinná čísla); unit: co uživatel zadal
    * Vrací { qty } nebo { error }.
    */
   function toStockQty(item, catUnit, qty, unit) {
@@ -265,8 +265,8 @@ var Core = (function () {
     if (isNaN(n) || n <= 0) return { error: 'Množství musí být číslo větší než 0.' };
     if (n > 1e7) return { error: 'Množství je příliš velké.' };
     var u = str(unit) || catUnit;
-    if (catUnit === 'g') {
-      if (u !== 'g') return { error: 'Výplň se eviduje v gramech.' };
+    if (catUnit !== 'ks') {
+      if (u !== catUnit) return { error: catUnit === 'g' ? 'Výplň se eviduje v gramech.' : 'Tato kategorie se eviduje v jednotce ' + catUnit + '.' };
       return { qty: round6(n) };
     }
     if (u === 'ks') {
@@ -297,7 +297,7 @@ var Core = (function () {
     var q = parseNumber(qty);
     if (isNaN(q) || q <= 0) return { error: 'Množství musí být číslo větší než 0.' };
     if (q > 1e7) return { error: 'Množství je příliš velké.' };
-    if (catUnit === 'g') {
+    if (catUnit !== 'ks') {
       var t = parseNumber(priceTotal);
       if (isNaN(t) || t < 0 || t > 1e9) return { error: 'Zadej cenu celé dávky (od 0).' };
       return { qty: round6(q), unitPrice: round6(t / q), total: round2(t) };
@@ -306,6 +306,17 @@ var Core = (function () {
     var p = parseNumber(price);
     if (isNaN(p) || p < 0 || p > 1e9) return { error: 'Zadej cenu za 1 ks (od 0).' };
     return { qty: q, unitPrice: round6(p), total: round2(p * q) };
+  }
+
+  /**
+   * Jednotka skladu nové kategorie: 1–10 znaků, začíná písmenem (kvůli bezpečnému zápisu do Sheetu), jinak písmena, číslice, tečka, mezera.
+   * 'ks' a 'g' se sjednotí na malá písmena. Vrací '' když je neplatná.
+   */
+  function normalizeUnit(raw) {
+    var u = str(raw).replace(/\s+/g, ' ');
+    if (!/^[A-Za-z\u00C0-\u024F][A-Za-z0-9\u00C0-\u024F. ]{0,9}$/.test(u)) return '';
+    var l = u.toLowerCase();
+    return l === 'ks' || l === 'g' ? l : u.replace(/\s+$/, '');
   }
 
   function idNumber(id) {
@@ -627,7 +638,7 @@ var Core = (function () {
     FIXED_HEADERS: FIXED_HEADERS, FIELD_TYPES: FIELD_TYPES, COLORS: COLORS,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES, DEFAULT_FIELDS: DEFAULT_FIELDS, DEFAULT_LISTS: DEFAULT_LISTS,
     str: str, round6: round6, round2: round2, fold: fold, parseNumber: parseNumber, fmt: fmt, isInt: isInt, isRid: isRid,
-    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, slugify: slugify,
+    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, normalizeUnit: normalizeUnit, slugify: slugify,
     validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
     itemKey: itemKey, findDuplicate: findDuplicate, eanKey: eanKey, findByEan: findByEan,
     totals: totals, categoryTotals: categoryTotals,

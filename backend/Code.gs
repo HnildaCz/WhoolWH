@@ -319,7 +319,7 @@ function readLists_() { return cfg_().lists; }
 
 function readCategoriesRaw_() {
   return readRows_(SH.CATS, 5).map(function (r, i) {
-    return { row: i + 2, key: str_(r[0]), name: str_(r[1]), unit: str_(r[2]) === 'g' ? 'g' : 'ks', order: Number(r[3]) || 0, active: str_(r[4]) === '' || isYes_(r[4]) };
+    return { row: i + 2, key: str_(r[0]), name: str_(r[1]), unit: Core.normalizeUnit(str_(r[2])) || 'ks', order: Number(r[3]) || 0, active: str_(r[4]) === '' || isYes_(r[4]) };
   }).filter(function (c) { return c.key !== '' && c.active; }).sort(function (a, b) { return a.order - b.order; });
 }
 
@@ -1171,7 +1171,9 @@ function configOut_() {
 function categoryNew_(req) {
   const name = textArg_(req.name, 40, 'Název');
   if (!name) throw new Error('Zadej název kategorie.');
-  const unit = req.unit === 'g' ? 'g' : 'ks';
+  const rawUnit = Core.str(req.unit);
+  const unit = rawUnit === '' ? 'ks' : Core.normalizeUnit(rawUnit);
+  if (!unit) throw new Error('Neplatná jednotka. Použij 1 až 10 znaků, začít musí písmenem (např. m, l, ml, kg, role).');
   const key = Core.slugify(name);
   if (!key) throw new Error('Název kategorie obsahuje jen nepovolené znaky.');
   const cats = readRows_(SH.CATS, 5).map(function (r) { return str_(r[0]); });

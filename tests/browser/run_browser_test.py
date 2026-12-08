@@ -147,6 +147,10 @@ def _(page, **k):
     expect(modal(page).locator('input[type=file][capture=environment]')).to_have_count(1)
     expect(modal(page).locator('button:has-text("📷 Vyfotit")')).to_be_visible()
     expect(modal(page).locator('button:has-text("Z galerie")')).to_be_visible()
+    with page.expect_file_chooser() as fc:
+        modal(page).locator('button:has-text("📷 Vyfotit")').click()
+    fc.value.set_files({'name': 'cam.png', 'mimeType': 'image/png', 'buffer': PNG})
+    expect(modal(page).locator('img.bigphoto')).to_have_count(1)
     lab(page, 'Kategorie').select_option('vlna')
     lab(page, 'Značka').select_option('Drops')
     lab(page, 'Barva').select_option('bílá')
@@ -318,9 +322,16 @@ def _(page, base, **k):
     expect(page.locator('.card', has_text='Složení')).to_be_visible()
     page.click('button:has-text("＋ Nová kategorie")')
     page.locator('.modal').last.locator('label.f', has_text='Název').locator('input').fill('Šňůry')
+    # jednotka: nejdřív neplatná vlastní, pak platná
+    page.locator('.modal').last.locator('select[aria-label=Jednotka]').select_option('__own')
+    page.locator('.modal').last.locator('input[aria-label="Vlastní jednotka"]').fill('=SUM(1)')
+    page.locator('.modal').last.locator('button:has-text("Vytvořit")').click()
+    expect(page.locator('.modal').last).to_contain_text('Neplatná jednotka')
+    page.locator('.modal').last.locator('input[aria-label="Vlastní jednotka"]').fill('role')
     page.locator('.modal').last.locator('button:has-text("Vytvořit")').click()
     expect(page.locator('.toast', has_text='Kategorie vytvořena')).to_be_visible()
     expect(page.locator('.card b', has_text='Šňůry')).to_be_visible()
+    expect(page.locator('.card', has_text='Šňůry')).to_contain_text('stav v role')
     assert 'Složení' in table(base, 'Položky')[0] or True
     page.screenshot(path=os.path.join(OUT, '07-nastaveni.png'))
     # prázdnou kategorii lze smazat, neprázdnou ne

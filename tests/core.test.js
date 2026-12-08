@@ -590,3 +590,26 @@ test('productCost s rezervou: jen vlna a výplň, ostatní beze změny', () => {
   assert.equal(ten.material, 64.5);
   assert.equal(Core.productCost(product, ITEMS, batches, UNITS, 0).material, none.material, 'bez parametru = bez rezervy');
 });
+
+// ---------- vlastní jednotky kategorií ----------
+
+test('normalizeUnit: povolené jednotky, ks/g sjednocené, nebezpečné a neplatné se odmítnou', () => {
+  ['m', 'l', 'ml', 'kg', 'cm', 'role', 'balení', 'bal. 5', 'Metr'].forEach((u) => assert.equal(Core.normalizeUnit(u), u, u));
+  assert.equal(Core.normalizeUnit(' KS '), 'ks');
+  assert.equal(Core.normalizeUnit('G'), 'g');
+  assert.equal(Core.normalizeUnit('m  2'), 'm 2');
+  ['', '   ', '=SUM(A1)', '+m', '-m', '@m', '5m', 'dvanáctiznak', 'a'.repeat(11), 'm/s', "m'"].forEach((u) => assert.equal(Core.normalizeUnit(u), '', JSON.stringify(u)));
+  assert.equal(Core.normalizeUnit(undefined), '');
+});
+
+test('jiná jednotka než ks: desetinná čísla, jen vlastní jednotka, cena za celou dávku', () => {
+  const it = { cat: 'snura', vals: {} };
+  assert.deepEqual(Core.toStockQty(it, 'm', '2,5', 'm'), { qty: 2.5 });
+  assert.deepEqual(Core.toStockQty(it, 'm', '2,5'), { qty: 2.5 });
+  assert.match(Core.toStockQty(it, 'm', '2', 'ks').error, /jednotce m/);
+  assert.match(Core.toStockQty(it, 'm', '0', 'm').error, /větší než 0/);
+  const b = Core.makeBatch('m', '5', '', '100');
+  assert.equal(b.qty, 5); assert.equal(b.unitPrice, 20); assert.equal(b.total, 100);
+  assert.match(Core.makeBatch('m', '5', '', '').error, /cenu celé dávky/);
+  assert.equal(Core.makeBatch('ks', '2.5', '10', '').error, 'Počet kusů musí být celé číslo.');
+});

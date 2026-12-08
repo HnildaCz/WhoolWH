@@ -42,3 +42,7 @@ Procento se mění v Nastavení → Práce a materiál (výchozí 10 %).
 - Nastavení → u každé kategorie je „Smazat kategorii". Jde to jen u prázdné kategorie (bez položek); její pole se smažou s ní. Vlna a Výplň se mazat nedají.
 - U fotky jsou dvě tlačítka: „📷 Vyfotit" (rovnou fotoaparát) a „🖼 Z galerie".
 - Nahraď `Code.gs` v Apps Scriptu a udělej novou verzi nasazení. `setup` spouštět nemusíš. Na GitHub nahraj nové soubory z `web/`. Po nahrání může PWA na telefonu načíst novou verzi až po zavření a znovuotevření aplikace.
+
+## Aktualizace: vlastní jednotka u nové kategorie
+
+Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml, l, balení) nebo se napíše vlastní (1–10 znaků, začíná písmenem). „ks" zůstává na celých číslech, každá jiná jednotka umožňuje desetinná čísla a cena se zadává za celou dávku. Kategorii lze použít i ve složení produktu v její jednotce. Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba).
