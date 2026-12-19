@@ -54,3 +54,10 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - Další jednotky libovolné kategorie se nastavují v Nastavení → u kategorie „Další jednotky" → „＋ Přidat jednotku". Jednotka se přepočítá z číselného pole položky (kolik této jednotky je v 1 hlavní jednotce).
 - Ve Sheetu je v listu `Kategorie` nový sloupec `Další jednotky` (zápis např. `g=hmotnost;m=navin`).
 - Nahraď `Core.gs` a `Code.gs`, **spusť funkci `setup`** (přidá sloupec a vlně nastaví g a m) a udělej novou verzi nasazení. Na GitHub nahraj `web/`. Aplikaci na telefonu zavři a znovu otevři.
+
+## Aktualizace: Prodeje a skutečná spotřeba (iterace B)
+
+- Nová záložka **Prodeje** (💰): tržby, náklady (materiál) a zisk. Zisk = prodejní cena − skutečně spotřebovaný materiál, **bez práce a bez rezervy**. Filtr podle produktu (zobrazí i „Zisk z vybraného produktu"), od/do (rychlé volby Vše / Tento měsíc / Letos) a přepínač „Zobrazit i vrácené výdeje" (vrácené se do součtů nikdy nepočítají). Výdeje bez ceny jsou vidět jako „bez ceny" a do tržeb a zisku se nepočítají.
+- Při **vyskladnění produktu** je sbalená sekce „Upravit skutečnou spotřebu": předvyplněno složení × počet kusů (bez rezervy), můžeš přepsat skutečně spotřebované množství v jednotce řádku (0 = nespotřebuje se). Z skladu se odečte zadané množství a náklady se spočítají z reálných dávek (FIFO).
+- Rezerva materiálu už neovlivňuje odečet ani náklady výdeje, jen odhady „lze vyrobit".
+- Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.

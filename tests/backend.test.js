@@ -896,10 +896,10 @@ test('vyskladnění produktu: odečte všechny položky FIFO, zapíše výdej a 
   assert.equal(rows[0]['Prodejní cena/ks'], 399.5);
   assert.equal(rows[0]['Prodejní cena celkem'], 799);
   assert.equal(rows[0]['Práce/ks'], 300);
-  // materiál/ks s výchozí rezervou 10 % u vlny a výplně: vlna 1 ks × 50 × 1,1 + oči 2 × 3 + výplň 100 g × 0,1 × 1,1 + háček 20 = 92
-  assert.equal(rows[0]['Materiál/ks'], 92);
-  assert.equal(rows[0]['Náklady/ks'], 392);
-  assert.equal(rows[0]['Náklady celkem'], 784);
+  // skutečný materiál z odepsaných dávek (FIFO, bez rezervy): vlna 2 ks × 40 + oči 4 × 3 + výplň 200 g × 0,1 + háčky 2 × 20 = 152, tj. 76 na kus
+  assert.equal(rows[0]['Materiál/ks'], 76);
+  assert.equal(rows[0]['Náklady/ks'], 376);
+  assert.equal(rows[0]['Náklady celkem'], 752);
   const pohyby = logRows(ctx.b).filter((x) => x['Akce'] === 'výdej produktu');
   assert.equal(pohyby.length, 4);
   assert.ok(pohyby.every((x) => /VP-0001 PR-0001 Medvídek ×2/.test(x['Poznámka'])));
@@ -1071,7 +1071,7 @@ test('EAN lišící se jen úvodními nulami je duplicita i na straně serveru',
   assert.equal(r.dup.type, 'ean');
 });
 
-test('rezerva materiálu: výchozí 10 %, nastavení, vliv na náklady, ne na odpis ze skladu', () => {
+test('rezerva materiálu: výchozí 10 %, nastavení; do výdeje (odpis i náklady) nezasahuje', () => {
   const ctx = setupProducts();
   const p = mkProduct(ctx);
   assert.equal(ctx.b.call('state').state.settings.reserve, 10);
@@ -1079,15 +1079,14 @@ test('rezerva materiálu: výchozí 10 %, nastavení, vliv na náklady, ne na od
   assert.equal(ctx.b.call('settingsSet', { reserve: '0' }).settings.reserve, 0);
   assert.equal(ctx.b.call('state').state.settings.rate, 0, 'sazba se nezměnila');
   ctx.b.call('productIssue', { id: p.id, pieces: '1' });
-  assert.equal(ctx.b.sheet('Výdeje produktů').table()[0]['Materiál/ks'], 86, 'bez rezervy');
+  assert.equal(ctx.b.sheet('Výdeje produktů').table()[0]['Materiál/ks'], 76);
   assert.equal(ctx.b.call('settingsSet', { reserve: '25', rate: '100' }).settings.reserve, 25);
   const r = ctx.b.call('productIssue', { id: p.id, pieces: '1' });
   assert.equal(r.ok, true);
-  // odpis zůstává přesný: 2× po 1 klubku vlny a 2× po 100 g výplně
+  // odpis přesně podle složení: 2× po 1 klubku vlny a 2× po 100 g výplně
   assert.equal(r.items.find((i) => i.id === ctx.wool.id).stav, 18);
   assert.equal(r.items.find((i) => i.id === ctx.fill.id).stav, 300);
-  // po prvním výdeji zbývá 9 ks za 40 a 10 ks za 60 (průměr 50,526): 50,526 × 1,25 + 6 + 10 × 1,25 + 20
-  assert.equal(ctx.b.sheet('Výdeje produktů').table()[1]['Materiál/ks'], 101.66);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table()[1]['Materiál/ks'], 76, 'rezerva se do skutečných nákladů nepočítá');
   ['-1', '101', 'abc'].forEach((v) => assert.equal(ctx.b.call('settingsSet', { reserve: v }).ok, false, v));
   assert.equal(ctx.b.call('settingsSet', {}).ok, false);
 });
@@ -1252,4 +1251,79 @@ test('vlna bez dalších jednotek (uživatel je odebral): g a m se nepřijímaj�
   assert.match(b.call('issue', { id, qty: '50', unit: 'g' }).error, /nemá jednotku g/);
   assert.match(b.call('receive', { id, qty: '50', unit: 'g', priceTotal: '10' }).error, /nemá jednotku g/);
   assert.equal(b.call('setStock', { id, count: '3,5' }).ok === false, true, 'bez dalších jednotek zase jen celé kusy');
+});
+
+// ---------- skutečná spotřeba při výdeji produktu a přehled prodejů ----------
+
+test('výdej produktu se skutečnou spotřebou: odepíše se zadané množství, náklady ze skutečných dávek', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  const r = ctx.b.call('productIssue', { id: p.id, pieces: '1', price: '300', actual: { [ctx.wool.id]: '60,25', [ctx.eyes.id]: '0', [ctx.fill.id]: '80' } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const by = {};
+  r.items.forEach((i) => { by[i.id] = i; });
+  assert.equal(by[ctx.wool.id].stav, 19.5, '60,25 m = 0,5 klubka');
+  assert.equal(by[ctx.fill.id].stav, 420);
+  assert.equal(by[ctx.hook.id].stav, 2, 'neupravená položka podle složení');
+  assert.equal(by[ctx.eyes.id].stav, 20, 'oči se nespotřebovaly');
+  const row = ctx.b.sheet('Výdeje produktů').table()[0];
+  assert.equal(row['Materiál/ks'], 48);                      // 0,5 × 40 + 80 × 0,1 + 20
+  assert.equal(logRows(ctx.b).filter((x) => x['Akce'] === 'výdej produktu').length, 3);
+  const detail = JSON.parse(row['Detail']);
+  assert.equal(detail.edited, true);
+  assert.equal(detail.materialTotal, 48);
+  assert.equal(detail.lines.find((l) => l.item === ctx.wool.id).planned, 120.5);
+  assert.equal(detail.lines.find((l) => l.item === ctx.wool.id).used, 60.25);
+  // vrácení vrátí přesně to, co se odepsalo
+  const u = ctx.b.call('productUndo', { id: p.id });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  const st = ctx.b.call('state').state.items;
+  assert.equal(st.find((i) => i.id === ctx.wool.id).stav, 20);
+  assert.equal(st.find((i) => i.id === ctx.fill.id).stav, 500);
+  assert.equal(st.find((i) => i.id === ctx.eyes.id).stav, 20);
+});
+
+test('výdej produktu: neplatná nebo příliš velká skutečná spotřeba se odmítne, nic se nezapíše', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ['-1', 'abc', '1e9'].forEach((v) => assert.match(ctx.b.call('productIssue', { id: p.id, pieces: '1', actual: { [ctx.fill.id]: v } }).error, /Neplatná skutečná spotřeba/, v));
+  assert.match(ctx.b.call('productIssue', { id: p.id, pieces: '1', actual: { [ctx.eyes.id]: '2,5' } }).error, /Neplatná skutečná spotřeba/, 'oči jen po kusech');
+  const big = ctx.b.call('productIssue', { id: p.id, pieces: '1', actual: { [ctx.fill.id]: '600' } });
+  assert.equal(big.ok, false);
+  assert.match(big.error, /Na skladě nestačí/);
+  assert.equal(ctx.b.sheet('Výdeje produktů').table().length, 0);
+  assert.equal(ctx.b.call('state').state.items.find((i) => i.id === ctx.fill.id).stav, 500);
+  // neznámá položka ve skutečné spotřebě se ignoruje
+  assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: '1', actual: { 'P-9999': '5' } }).ok, true);
+});
+
+test('akce sales vrací všechny výdeje s celkovým materiálem a příznakem úplnosti', () => {
+  const ctx = setupProducts();
+  const p = mkProduct(ctx);
+  ctx.b.call('productIssue', { id: p.id, pieces: '2', price: '400' });
+  ctx.b.call('productIssue', { id: p.id, pieces: '1' });
+  ctx.b.call('productUndo', { id: p.id });
+  const r = ctx.b.call('sales', {});
+  assert.equal(r.ok, true);
+  assert.equal(r.issues.length, 2);
+  const [newest, oldest] = r.issues;
+  assert.equal(newest.status, 'vráceno');
+  assert.equal(oldest.pieces, 2);
+  assert.equal(oldest.priceTotal, 800);
+  assert.equal(oldest.materialTotal, 152);
+  assert.equal(oldest.complete, true);
+  assert.ok(!('detail' in oldest));
+});
+
+test('výdej produktu s materiálem bez ceny: náklady jsou neúplné a sales to označí', () => {
+  const ctx = setupProducts();
+  const noPrice = ctx.b.call('itemCreate', { cat: 'oci', vals: { barva: 'modrá', velikost: '12', tvar: 'kulaté' }, initial: { qty: '10', price: '0', date: '2026-01-01' } }).item;
+  const sh = ctx.b.sheet('Dávky');
+  const row = sh.table().findIndex((x) => x['ID položky'] === noPrice.id) + 2;
+  sh.getRange(row, 6).setValue('');
+  const p = ctx.b.call('productCreate', { name: 'Test', hours: '0', lines: [{ item: noPrice.id, qty: '2', unit: 'ks' }, { item: ctx.hook.id, qty: '1', unit: 'ks' }] }).product;
+  assert.equal(ctx.b.call('productIssue', { id: p.id, pieces: '1', price: '100' }).ok, true);
+  const s = ctx.b.call('sales', {}).issues[0];
+  assert.equal(s.complete, false);
+  assert.equal(s.materialTotal, 20, 'jen oceněná část');
 });

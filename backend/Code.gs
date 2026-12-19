@@ -193,6 +193,7 @@ function dispatch_(req) {
     case 'productIssue': return productIssue_(req);
     case 'productUndo': return productUndo_(req);
     case 'productHistory': return productHistory_(req);
+    case 'sales': return sales_();
     case 'settingsSet': return settingsSet_(req);
     default: throw new Error('Neznámá akce: ' + req.action);
   }
@@ -815,7 +816,8 @@ function applyIssue_(it, cat, qty, note, noteExtra, action, detailExtra) {
   it.updated = now_();
   writeItem_(it, false);
   const unitPrice = r.total === '' ? '' : Core.round6(r.total / qty);
-  return log_(it, action || 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, Object.assign({ consumed: r.consumed }, detailExtra || {}), [note, noteExtra].filter(Boolean).join(' · '));
+  const row = log_(it, action || 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, Object.assign({ consumed: r.consumed }, detailExtra || {}), [note, noteExtra].filter(Boolean).join(' · '));
+  return { row: row, total: r.total };
 }
 
 function issue_(req) {
@@ -1124,8 +1126,12 @@ function productIssue_(req) {
   if (sp.error) throw new Error(sp.error);
   const byId = itemsById_();
   const units = unitsMap_();
-  const needs = Core.productNeeds(p, byId, units, pc.pieces);
+  const actual = req.actual && typeof req.actual === 'object' ? req.actual : null;
+  const needs = Core.productNeeds(p, byId, units, pc.pieces, actual);
   if (needs.unresolved.length) throw new Error('Ve složení je položka, kterou nelze přepočítat nebo už neexistuje: ' + needs.unresolved.join(', ') + '. Uprav složení produktu.');
+  if (needs.invalid.length) {
+    throw new Error('Neplatná skutečná spotřeba u: ' + needs.invalid.map(function (id) { return byId[id] ? Core.describe(byId[id], readCategories_(), readFields_()) : id; }).join('; ') + '. Zadej číslo od 0 v jednotce ze složení.');
+  }
   if (needs.missing.length) {
     throw fail_('MISSING', 'Na skladě nestačí: ' + needs.missing.map(function (m) {
       const it = byId[m.item];
@@ -1134,21 +1140,43 @@ function productIssue_(req) {
     }).join('; ') + '.', { missing: needs.missing });
   }
   const rate = readRate_();
-  const cost = Core.productCost(p, byId, batchesByItem_(), units, rate, readReserve_());
+  const labor = Core.productCost(p, byId, {}, units, rate, 0);   // z ní jen práce a sazba; materiál se počítá ze skutečné spotřeby
   const id = allocId_('VP', readProductIssues_().map(function (x) { return x.id; }));
   const note = id + ' ' + p.id + ' ' + p.name + ' ×' + pc.pieces;
+  let materialTotal = 0, complete = true, edited = false;
+  const lines = [];
   needs.needs.forEach(function (n) {
+    if (Math.abs(n.used - n.planned) > Core.EPS) edited = true;
+    if (n.need <= Core.EPS) { lines.push({ item: n.item, planned: n.planned, used: 0, unit: n.unit, cost: 0 }); return; }
     const it = findItem_(n.item);
-    applyIssue_(it, categoryOrFail_(it.cat), n.need, note, '', PRODUCT_ISSUE_ACTION, { vydej: id });
+    const r = applyIssue_(it, categoryOrFail_(it.cat), n.need, note, '', PRODUCT_ISSUE_ACTION, { vydej: id });
+    if (r.total === '') complete = false; else materialTotal += r.total;
+    lines.push({ item: n.item, planned: n.planned, used: n.used, unit: n.unit, cost: r.total });
   });
-  const perPiece = cost.total;
-  const detail = { complete: cost.complete, rate: cost.rate, lines: cost.lines.map(function (l) { return { item: l.item, qty: l.qty, unit: l.unit, cost: l.cost }; }) };
+  materialTotal = Core.round2(materialTotal);
+  const materialPer = Core.round2(materialTotal / pc.pieces);
+  const costTotal = Core.round2(materialTotal + labor.labor * pc.pieces);
+  const detail = { complete: complete, edited: edited, rate: labor.rate, materialTotal: materialTotal, lines: lines };
   sheet_(SH.PISSUES).appendRow([
-    id, now_(), p.id, p.name, pc.pieces, cost.material, cost.labor, perPiece, Core.round2(perPiece * pc.pieces),
+    id, now_(), p.id, p.name, pc.pieces, materialPer, labor.labor, Core.round2(costTotal / pc.pieces), costTotal,
     sp.price, sp.price === '' ? '' : Core.round2(sp.price * pc.pieces), '', JSON.stringify(detail)
   ]);
   const out = itemsOut_(needs.needs.map(function (n) { return n.item; }));
   return Object.assign({ ok: true, issue: id }, out);
+}
+
+// přehled všech výdejů produktů pro záložku Prodeje (bez podrobností řádků)
+function sales_() {
+  const issues = readProductIssues_().reverse().slice(0, 5000).map(function (x) {
+    let d = {};
+    try { d = JSON.parse(x.detail || '{}'); } catch (e) { d = {}; }
+    return {
+      id: x.id, time: x.time, product: x.product, name: x.name, pieces: x.pieces, material: x.material, labor: x.labor, cost: x.cost,
+      costTotal: x.costTotal, price: x.price, priceTotal: x.priceTotal, status: x.status,
+      materialTotal: typeof d.materialTotal === 'number' ? d.materialTotal : '', complete: d.complete !== false
+    };
+  });
+  return { ok: true, issues: issues };
 }
 
 function productUndo_(req) {

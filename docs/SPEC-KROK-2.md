@@ -81,3 +81,7 @@ Na každý kus produktu se u vlny a výplně počítá o procento navíc (výcho
 - **Odpis ze skladu při vyskladnění:** zůstává přesný podle složení (bez rezervy).
 - Náklady zapsané při vyskladnění do listu `Výdeje produktů` už rezervu obsahují.
 - Rezerva se ukládá v listu `Nastavení` (řádek „Rezerva materiálu (%)"). Když řádek chybí, platí 10 %.
+
+## 15. Dodatek: skutečná spotřeba a prodeje (iterace B)
+
+Platí místo části oddílu 14: rezerva materiálu ovlivňuje pouze odhady („lze vyrobit"), nikoli snapshot výdeje ani odečet. Výdej produktu odečte složení × kusy, případně uživatelem upravenou skutečnou spotřebu (`actual`). Materiál se oceňuje reálnými FIFO dávkami; snapshot (`Výdeje produktů`) obsahuje Materiál/ks, Náklady celkem (= materiál + práce × kusy) a detail `{complete, edited, materialTotal, lines}`. Akce `sales` vrací výdeje; `Core.salesSummary` počítá tržby, náklady materiálu a zisk (bez práce), vrácené mimo součty, výdeje bez ceny zvlášť.

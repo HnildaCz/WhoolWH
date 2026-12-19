@@ -644,3 +644,38 @@ test('makeBatch s forceTotal: i hlavní jednotka ks dostane cenu za celou dodáv
   assert.match(Core.makeBatch('ks', '1.8', '', '', true).error, /cenu celé dávky/);
   assert.equal(Core.makeBatch('ks', '1.8', '40', '').error, 'Počet kusů musí být celé číslo.');
 });
+
+test('productNeeds se skutečnou spotřebou: přepis, nula, neplatné hodnoty', () => {
+  const product = { lines: [{ item: 'P-0002', qty: 1, unit: 'ks' }, { item: 'P-0004', qty: 2, unit: 'ks' }] };
+  const base = Core.productNeeds(product, ITEMS, UNITS, 3);
+  assert.equal(base.needs[0].used, 3);
+  assert.equal(base.needs[1].used, 6);
+  const ov = Core.productNeeds(product, ITEMS, UNITS, 3, { 'P-0004': '0', 'P-0002': '4' });
+  assert.equal(ov.needs[0].used, 4);
+  assert.equal(Core.productNeeds(product, ITEMS, UNITS, 3, { 'P-0002': '2,5' }).invalid[0], 'P-0002'); // celé kusy
+  assert.equal(ov.needs[1].need, 0);
+  assert.deepEqual(ov.invalid, []);
+  const bad = Core.productNeeds(product, ITEMS, UNITS, 1, { 'P-0002': 'abc', 'P-0004': '-1' });
+  assert.deepEqual(bad.invalid.sort(), ['P-0002', 'P-0004']);
+});
+
+test('salesSummary: zisk = cena - materiál, bez ceny zvlášť, vrácené mimo, filtry', () => {
+  const issues = [
+    { id: 'VP-3', time: '2026-12-10 10:00:00', product: 'PR-1', name: 'Medvídek', pieces: 2, materialTotal: 50, price: 100, priceTotal: 200, status: '', complete: true },
+    { id: 'VP-2', time: '2026-11-05 10:00:00', product: 'PR-2', name: 'Zajíc', pieces: 1, materialTotal: 30, price: '', priceTotal: '', status: '', complete: true },
+    { id: 'VP-1', time: '2026-12-01 10:00:00', product: 'PR-1', name: 'Medvídek', pieces: 1, materialTotal: 20, price: 90, priceTotal: 90, status: 'vráceno', complete: false }
+  ];
+  const s = Core.salesSummary(issues, {});
+  assert.equal(s.rows.length, 2);
+  assert.equal(s.totals.revenue, 200);
+  assert.equal(s.totals.cost, 50);
+  assert.equal(s.totals.profit, 150);
+  assert.equal(s.totals.unpricedCount, 1);
+  assert.equal(s.totals.returned, 1);
+  assert.equal(s.products.length, 2);
+  assert.equal(Core.salesSummary(issues, { showReturned: true }).rows.length, 3);
+  assert.equal(Core.salesSummary(issues, { showReturned: true }).totals.revenue, 200);
+  assert.equal(Core.salesSummary(issues, { product: 'PR-2' }).rows.length, 1);
+  assert.equal(Core.salesSummary(issues, { from: '2026-12-01' }).rows.length, 1);
+  assert.equal(Core.salesSummary(issues, { to: '2026-11-30' }).rows[0].product, 'PR-2');
+});

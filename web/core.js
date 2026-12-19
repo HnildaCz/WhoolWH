@@ -530,19 +530,88 @@ var Core = (function () {
     return isFinite(min) ? min : 0;
   }
 
-  /** Potřebné množství všech řádků pro daný počet kusů a seznam chybějících. */
-  function productNeeds(product, itemsById, units, pieces) {
-    var needs = [], missing = [], unresolved = [];
+  /**
+   * Potřebné množství všech řádků pro daný počet kusů a seznam chybějících.
+   * actual (nepovinné): { idPoložky: skutečně spotřebované množství za všechny kusy v jednotce řádku složení }.
+   * Bez něj se bere množství ze složení × počet kusů (bez rezervy). 0 = položka se nespotřebuje.
+   * Vrací { needs: [{ item, need (v jednotce skladu), planned, used (v jednotce řádku), unit }], missing, unresolved, invalid }.
+   */
+  function productNeeds(product, itemsById, units, pieces, actual) {
+    var needs = [], missing = [], unresolved = [], invalid = [];
     product.lines.forEach(function (l) {
       var sq = lineStockQty(l, itemsById, units);
       var it = itemsById[l.item];
       if (sq === null) { unresolved.push(l.item); return; }
       var need = round6(sq * pieces);
+      var planned = round6(Number(l.qty) * pieces);
+      var used = planned;
+      var ov = actual ? actual[l.item] : undefined;
+      if (ov !== undefined && ov !== null && str(ov) !== '') {
+        var n = parseNumber(ov);
+        if (isNaN(n) || n < 0 || n > 1e7) { invalid.push(l.item); return; }
+        if (n === 0) { need = 0; used = 0; }
+        else {
+          var r = recipeQty(it, units[it.cat] || 'ks', n, l.unit);
+          if (r.error) { invalid.push(l.item); return; }
+          need = r.qty; used = round6(n);
+        }
+      }
       var have = Number(it.stav) || 0;
-      needs.push({ item: l.item, need: need });
+      needs.push({ item: l.item, need: need, planned: planned, used: used, unit: l.unit });
       if (need - have > EPS) missing.push({ item: l.item, need: need, have: have, missing: round6(need - have) });
     });
-    return { needs: needs, missing: missing, unresolved: unresolved };
+    return { needs: needs, missing: missing, unresolved: unresolved, invalid: invalid };
+  }
+
+  // ---------- prodeje ----------
+
+  function salesRowMaterial(x) {
+    if (x.materialTotal !== '' && x.materialTotal !== undefined && x.materialTotal !== null) return Number(x.materialTotal);
+    if (x.material === '' || x.material === undefined || x.material === null) return null;
+    return round2(Number(x.material) * Number(x.pieces));
+  }
+
+  /**
+   * Přehled prodejů z výdejů produktů. issues: [{ id, time, product, name, pieces, material, materialTotal, price, priceTotal, status, complete }]
+   * opts: { product, from, to (YYYY-MM-DD), showReturned }
+   * Zisk = prodejní cena celkem − materiál (bez práce). Vrácené výdeje se do součtů nepočítají. Výdeje bez ceny jsou zvlášť.
+   * Vrací { rows, totals, products }.
+   */
+  function salesSummary(issues, opts) {
+    var o = opts || {};
+    var rows = [], seen = {}, products = [];
+    var t = { count: 0, pieces: 0, revenue: 0, cost: 0, profit: 0, unpricedCount: 0, unpricedPieces: 0, unpricedCost: 0, incomplete: 0, returned: 0 };
+    (issues || []).forEach(function (x) {
+      if (!seen[x.product]) { seen[x.product] = true; products.push({ id: x.product, name: x.name }); }
+      var day = String(x.time || '').slice(0, 10);
+      if (o.product && x.product !== o.product) return;
+      if (o.from && day < o.from) return;
+      if (o.to && day > o.to) return;
+      var returned = str(x.status) !== '';
+      if (returned) { t.returned++; if (!o.showReturned) return; }
+      var mat = salesRowMaterial(x);
+      var priced = x.priceTotal !== '' && x.priceTotal !== undefined && x.priceTotal !== null;
+      var row = {
+        id: x.id, time: x.time, product: x.product, name: x.name, pieces: x.pieces, price: x.price,
+        priceTotal: priced ? Number(x.priceTotal) : null, material: mat, priced: priced, returned: returned,
+        incomplete: x.complete === false, profit: priced && mat !== null ? round2(Number(x.priceTotal) - mat) : null
+      };
+      rows.push(row);
+      if (returned) return;
+      if (priced) {
+        t.count++; t.pieces += Number(x.pieces) || 0;
+        t.revenue += row.priceTotal;
+        if (mat !== null) { t.cost += mat; }
+        if (row.incomplete) t.incomplete++;
+      } else {
+        t.unpricedCount++; t.unpricedPieces += Number(x.pieces) || 0;
+        if (mat !== null) t.unpricedCost += mat;
+      }
+    });
+    t.revenue = round2(t.revenue); t.cost = round2(t.cost); t.unpricedCost = round2(t.unpricedCost);
+    t.profit = round2(t.revenue - t.cost);
+    products.sort(function (a, b) { return fold(a.name) < fold(b.name) ? -1 : 1; });
+    return { rows: rows, totals: t, products: products };
   }
 
   /** Klíč složení pro hledání duplicit: stejné položky a stejná množství (v jednotce skladu). */
@@ -671,7 +740,7 @@ var Core = (function () {
     FIXED_HEADERS: FIXED_HEADERS, FIELD_TYPES: FIELD_TYPES, COLORS: COLORS,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES, DEFAULT_FIELDS: DEFAULT_FIELDS, DEFAULT_LISTS: DEFAULT_LISTS,
     str: str, round6: round6, round2: round2, fold: fold, parseNumber: parseNumber, fmt: fmt, isInt: isInt, isRid: isRid,
-    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, normalizeUnit: normalizeUnit, parseAlts: parseAlts, stringifyAlts: stringifyAlts, altsOf: altsOf, unitsOf: unitsOf, DEFAULT_ALTS: DEFAULT_ALTS, slugify: slugify,
+    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, salesSummary: salesSummary, stockUnit: stockUnit, normalizeUnit: normalizeUnit, parseAlts: parseAlts, stringifyAlts: stringifyAlts, altsOf: altsOf, unitsOf: unitsOf, DEFAULT_ALTS: DEFAULT_ALTS, slugify: slugify,
     validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
     itemKey: itemKey, findDuplicate: findDuplicate, eanKey: eanKey, findByEan: findByEan,
     totals: totals, categoryTotals: categoryTotals,
