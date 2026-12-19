@@ -13,7 +13,7 @@ const PIN = 'ZMEN-MA-NA-VLASTNI-HESLO'; // heslo pro přihlášení (min. 8 znak
 const SH = {
   ITEMS: 'Položky', CATS: 'Kategorie', FIELDS: 'Pole', LISTS: 'Číselníky',
   BATCHES: 'Dávky', LOG: 'Pohyby', SETTINGS: 'Nastavení',
-  PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů', MANUALS: 'Návody'
+  PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů', MANUALS: 'Návody', LOCATIONS: 'Umístění'
 };
 const FIXED_KEYS = ['id', 'cat', 'ean', 'stav', 'min', 'foto', 'g', 'm', 'created', 'updated'];
 const CAT_HEADERS = ['Klíč', 'Název', 'Jednotka', 'Pořadí', 'Aktivní', 'Další jednotky'];
@@ -28,6 +28,10 @@ const RECIPE_HEADERS = ['ID produktu', 'ID položky', 'Množství', 'Jednotka'];
 const VERSION_HEADERS = ['Čas', 'ID produktu', 'Verze', 'Změna', 'Data'];
 const PISSUE_HEADERS = ['ID výdeje', 'Čas', 'ID produktu', 'Název', 'Kusů', 'Materiál/ks', 'Práce/ks', 'Náklady/ks', 'Náklady celkem', 'Prodejní cena/ks', 'Prodejní cena celkem', 'Stav', 'Detail'];
 const MANUAL_HEADERS = ['ID', 'ID produktu', 'Název souboru', 'ID souboru na Disku', 'Velikost (B)', 'Přidáno'];
+const LOC_HEADERS = ['ID', 'Název'];
+const DEFAULT_LOCATIONS = ['Skříň obývák', 'Skříň ložnice'];
+const BATCH_LOC_HEADER = 'Umístění';
+const LOC_NAME_MAX = 40;
 const RATE_KEY = 'Hodinová sazba';
 const RESERVE_KEY = 'Rezerva materiálu (%)';
 const MAX_PRODUCT_PHOTOS = 5;
@@ -71,6 +75,7 @@ function setup() {
   makeSheet_(SH.VERSIONS, VERSION_HEADERS, [], [1, 2, 4, 5]);
   makeSheet_(SH.PISSUES, PISSUE_HEADERS, [], [1, 2, 3, 4, 12, 13]);
   makeSheet_(SH.MANUALS, MANUAL_HEADERS, [], [1, 2, 3, 4, 6]);
+  ensureLocationsSheet_();
   ensureRateSetting_();
 
   // Položky: pevné sloupce + sloupce polí
@@ -198,6 +203,11 @@ function dispatch_(req) {
     case 'productUndo': return productUndo_(req);
     case 'productHistory': return productHistory_(req);
     case 'sales': return sales_();
+    case 'move': return moveStock_(req);
+    case 'locationAdd': return locationAdd_(req);
+    case 'locationRename': return locationRename_(req);
+    case 'locationDelete': return locationDelete_(req);
+    case 'locationMove': return locationMove_(req);
     case 'manualAdd': return manualAdd_(req);
     case 'manualDelete': return manualDelete_(req);
     case 'settingsSet': return settingsSet_(req);
@@ -278,10 +288,11 @@ let _items = null;    // položky (cache za požadavek, maže se při zápisu)
 let _batches = null;  // dávky (cache za požadavek)
 let _prods = null;    // produkty (cache za požadavek)
 let _mans = null;     // návody (cache za požadavek)
+let _locs = null;     // umístění (cache za požadavek)
 let _lp = null;       // ceny posledních dávek (cache za požadavek)
 let _struct = false;  // záhlaví listu Položky už bylo zkontrolováno
 
-function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _prods = null; _mans = null; _lp = null; _struct = false; }
+function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _prods = null; _mans = null; _locs = null; _lp = null; _struct = false; }
 
 function cfg_() {
   if (!_cfg) _cfg = { cats: readCategoriesRaw_(), fields: readFieldsRaw_(), lists: readListsRaw_() };
@@ -571,10 +582,10 @@ function allocId_(prefix, existingIds) {
 
 function readBatches_() {
   if (_batches) return _batches;
-  _batches = readRows_(SH.BATCHES, 9).map(function (r, i) {
+  _batches = readRows_(SH.BATCHES, 10).map(function (r, i) {
     return {
       row: i + 2, id: str_(r[0]), item: str_(r[1]), date: str_(r[2]).slice(0, 10), qty: Number(r[3]) || 0, left: Number(r[4]) || 0,
-      unitPrice: r[5] === '' ? '' : Number(r[5]), total: r[6] === '' ? '' : Number(r[6]), supplier: str_(r[7]), note: str_(r[8])
+      unitPrice: r[5] === '' ? '' : Number(r[5]), total: r[6] === '' ? '' : Number(r[6]), supplier: str_(r[7]), note: str_(r[8]), loc: effLoc_(str_(r[9]))
     };
   }).filter(function (b) { return b.id !== ''; });
   return _batches;
@@ -597,17 +608,17 @@ function lastPrices_() {
 }
 
 function publicBatch_(b) {
-  return { id: b.id, item: b.item, date: b.date, qty: b.qty, left: b.left, unitPrice: b.unitPrice, total: b.total, supplier: b.supplier, note: b.note };
+  return { id: b.id, item: b.item, date: b.date, qty: b.qty, left: b.left, unitPrice: b.unitPrice, total: b.total, supplier: b.supplier, note: b.note, loc: b.loc };
 }
 
 function itemBatches_(itemId) {
   return readBatches_().filter(function (b) { return b.item === itemId; });
 }
 
-function appendBatch_(itemId, date, mb, supplier, note) {
+function appendBatch_(itemId, date, mb, supplier, note, loc) {
   const all = readBatches_();
   const id = allocId_('D', all.map(function (b) { return b.id; }));
-  sheet_(SH.BATCHES).appendRow([id, itemId, date, mb.qty, mb.qty, mb.unitPrice === '' ? '' : mb.unitPrice, mb.total === '' ? '' : mb.total, supplier, note]);
+  sheet_(SH.BATCHES).appendRow([id, itemId, date, mb.qty, mb.qty, mb.unitPrice === '' ? '' : mb.unitPrice, mb.total === '' ? '' : mb.total, supplier, note, loc || '']);
   _batches = null;
   return id;
 }
@@ -671,6 +682,7 @@ function getState_() {
     items: readItems_().map(publicItem_),
     batches: readBatches_().filter(function (b) { return b.left > 0; }).map(publicBatch_),
     products: readProducts_().map(publicProduct_),
+    locations: publicLocations_(),
     settings: { rate: readRate_(), reserve: readReserve_() }
   };
 }
@@ -706,14 +718,13 @@ function itemCreate_(req) {
   if (mn.error) throw new Error(mn.error);
   // počáteční naskladnění se ověří předem, aby se nic nezapsalo napůl
   let init = null;
-  if (req.initial && Core.str(req.initial.qty) !== '') {
+  if (req.initial && (Core.str(req.initial.qty) !== '' || (Array.isArray(req.initial.parts) && req.initial.parts.length))) {
     const probe = { cat: cat.key, vals: prep.vals, alts: cat.alts };
     const iu = Core.str(req.initial.unit) || cat.unit;
-    const q = Core.toStockQty(probe, cat.unit, req.initial.qty, iu);
-    if (q.error) throw new Error(q.error);
-    const mb = Core.makeBatch(cat.unit, q.qty, req.initial.price, req.initial.priceTotal, iu !== cat.unit);
+    const rp = receiveParts_(probe, cat, iu, Object.assign({}, req.initial));
+    const mb = Core.makeBatch(cat.unit, rp.total, req.initial.price, req.initial.priceTotal, iu !== cat.unit);
     if (mb.error) throw new Error(mb.error);
-    init = { mb: mb, date: dateArg_(req.initial.date), supplier: textArg_(req.initial.supplier, 100, 'Dodavatel'), note: addedInNote_(textArg_(req.initial.note, 200, 'Poznámka'), cat.unit, iu, req.initial.qty) };
+    init = { parts: rp.parts, mb: mb, date: dateArg_(req.initial.date), supplier: textArg_(req.initial.supplier, 100, 'Dodavatel'), note: addedInNote_(textArg_(req.initial.note, 200, 'Poznámka'), cat.unit, iu, Array.isArray(req.initial.parts) && req.initial.parts.length ? req.initial.parts.reduce(function (a, x) { return a + (Core.parseNumber(x.qty) || 0); }, 0) : req.initial.qty) };
   }
   const all = readItems_();
   const id = allocId_('P', all.map(function (x) { return x.id; }));
@@ -723,7 +734,7 @@ function itemCreate_(req) {
   const it = { row: 0, id: id, cat: cat.key, ean: prep.ean, stav: 0, min: mn.min, foto: foto, vals: prep.vals, created: ts, updated: ts };
   writeItem_(it, true);
   log_(it, 'založení', 0, 0, cat.unit, '', '', null, '');
-  if (init) applyReceive_(it, cat, init.mb, init.date, init.supplier, init.note);
+  if (init) applyReceive_(it, cat, init.mb, init.date, init.supplier, init.note, init.parts);
   return Object.assign({ ok: true }, itemOut_(id));
 }
 
@@ -773,12 +784,47 @@ function itemDelete_(req) {
 
 // ---------- akce: pohyby zásob ----------
 
-function applyReceive_(it, cat, mb, date, supplier, note) {
-  const batchId = appendBatch_(it.id, date, mb, supplier, note);
+// rozdělení příjmu do umístění: parts [{ loc, qty }] (qty v jednotce ru) nebo jedno umístění req.loc, jinak hlavní
+function receiveParts_(it, cat, ru, req) {
+  const locs = readLocations_();
+  if (!locs.length) throw new Error('Nejdřív přidej aspoň jedno umístění v Nastavení.');
+  const raw = Array.isArray(req.parts) && req.parts.length ? req.parts : [{ loc: req.loc !== undefined && req.loc !== '' ? req.loc : locs[0].id, qty: req.qty }];
+  const seen = {};
+  const parts = raw.map(function (x) {
+    const loc = Core.str(x.loc);
+    if (!locs.some(function (l) { return l.id === loc; })) throw new Error('Vyber platné umístění.');
+    if (seen[loc]) throw new Error('Umístění „' + locName_(loc) + '“ je vybrané dvakrát.');
+    seen[loc] = true;
+    const q = Core.toStockQty(it, cat.unit, x.qty, ru);
+    if (q.error) throw new Error(q.error);
+    if (q.qty <= 0) throw new Error('Množství v každém umístění musí být větší než 0.');
+    return { loc: loc, qty: q.qty };
+  });
+  const total = Core.round6(parts.reduce(function (a, x) { return a + x.qty; }, 0));
+  return { parts: parts, total: total };
+}
+
+function locNote_(parts) {
+  return 'umístění: ' + parts.map(function (x) { return parts.length > 1 ? locName_(x.loc) + ' ' + Core.fmt(x.qty, 3) : locName_(x.loc); }).join(', ');
+}
+
+function applyReceive_(it, cat, mb, date, supplier, note, parts) {
+  const ps = parts && parts.length ? parts : [{ loc: (readLocations_()[0] || { id: '' }).id, qty: mb.qty }];
+  const ids = [];
+  let rest = mb.total;
+  ps.forEach(function (x, i) {
+    let tot = '';
+    if (mb.total !== '') {
+      tot = i === ps.length - 1 ? Core.round2(rest) : Core.round2(mb.total * x.qty / mb.qty);
+      rest = Core.round2(rest - tot);
+    }
+    ids.push(appendBatch_(it.id, date, { qty: x.qty, unitPrice: mb.unitPrice, total: tot }, supplier, note, x.loc));
+  });
   it.stav = Core.round6(it.stav + mb.qty);
   it.updated = now_();
   writeItem_(it, false);
-  return log_(it, 'naskladnění', mb.qty, it.stav, cat.unit, mb.unitPrice, mb.total, { batch: batchId }, note || supplier ? [supplier, note].filter(Boolean).join(' · ') : '');
+  const logNote = [supplier, note, locNote_(ps)].filter(Boolean).join(' · ');
+  return log_(it, 'naskladnění', mb.qty, it.stav, cat.unit, mb.unitPrice, mb.total, ids.length === 1 ? { batch: ids[0] } : { batches: ids }, logNote);
 }
 
 // poznámka k dávce, když se přijímá v jiné jednotce než hlavní („zadáno v g: 90“)
@@ -793,19 +839,20 @@ function receive_(req) {
   if (!it) throw new Error('Položka neexistuje.');
   const cat = categoryOrFail_(it.cat);
   const ru = Core.str(req.unit) || cat.unit;
-  const q = Core.toStockQty(it, cat.unit, req.qty, ru);
-  if (q.error) throw new Error(q.error);
-  const mb = Core.makeBatch(cat.unit, q.qty, req.price, req.priceTotal, ru !== cat.unit);
+  const rp = receiveParts_(it, cat, ru, req);
+  const mb = Core.makeBatch(cat.unit, rp.total, req.price, req.priceTotal, ru !== cat.unit);
   if (mb.error) throw new Error(mb.error);
-  applyReceive_(it, cat, mb, dateArg_(req.date), textArg_(req.supplier, 100, 'Dodavatel'), addedInNote_(textArg_(req.note, 200, 'Poznámka'), cat.unit, ru, req.qty));
+  const enteredQty = Array.isArray(req.parts) && req.parts.length ? req.parts.reduce(function (a, x) { return a + (Core.parseNumber(x.qty) || 0); }, 0) : req.qty;
+  applyReceive_(it, cat, mb, dateArg_(req.date), textArg_(req.supplier, 100, 'Dodavatel'), addedInNote_(textArg_(req.note, 200, 'Poznámka'), cat.unit, ru, enteredQty), rp.parts);
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
-// odečte množství (v jednotce skladu) z dávek podle FIFO; vrací { consumed, total }
-function consumeFifo_(it, qty) {
-  const batches = itemBatches_(it.id);
+// odečte množství (v jednotce skladu) z dávek podle FIFO (loc: jen z daného umístění, '' = nezatříděno); vrací { consumed, total }
+function consumeFifo_(it, qty, loc) {
+  let batches = itemBatches_(it.id);
+  if (loc !== undefined) batches = batches.filter(function (b) { return b.loc === loc; });
   const r = Core.fifoConsume(batches, qty);
-  if (!r.ok) throw new Error('Skladem je jen ' + Core.fmt(r.available, 3) + '.');
+  if (!r.ok) throw new Error((loc !== undefined ? 'V umístění „' + locName_(loc) + '“ je jen ' : 'Skladem je jen ') + Core.fmt(r.available, 3) + '.');
   let total = 0, priced = true;
   r.consumed.forEach(function (x) {
     const b = batches.filter(function (y) { return y.id === x.id; })[0];
@@ -815,15 +862,62 @@ function consumeFifo_(it, qty) {
   return { consumed: r.consumed, total: priced ? Core.round2(total) : '' };
 }
 
-function applyIssue_(it, cat, qty, note, noteExtra, action, detailExtra) {
+// stav položky po umístěních: { idUmístění: množství }
+function stockByLoc_(itemId) {
+  const m = {};
+  itemBatches_(itemId).forEach(function (b) { if (b.left > 0) m[b.loc] = Core.round6((m[b.loc] || 0) + b.left); });
+  return m;
+}
+
+// zkontroluje rozpis odběru po umístěních (parts [{ loc, q }], q v jednotce skladu) proti zásobě a potřebě; poslední díl dorovná zaokrouhlení
+function checkParts_(it, parts, need) {
+  if (!Array.isArray(parts) || !parts.length) throw new Error('Vyber umístění, odkud se materiál vezme.');
+  const have = stockByLoc_(it.id);
+  const seen = {};
+  const out = parts.map(function (x) {
+    const loc = Core.str(x.loc);
+    if (seen[loc]) throw new Error('Umístění „' + locName_(loc) + '“ je vybrané dvakrát.');
+    seen[loc] = true;
+    const q = Core.round6(Number(x.q));
+    if (!isFinite(q) || q <= 0) throw new Error('Množství v umístění musí být větší než 0.');
+    return { loc: loc, q: q };
+  });
+  const sum = Core.round6(out.reduce(function (a, x) { return a + x.q; }, 0));
+  if (Math.abs(sum - need) > 1e-4) throw new Error('Rozpis po umístěních (' + Core.fmt(sum, 3) + ') nesedí s množstvím (' + Core.fmt(need, 3) + ').');
+  const diff = Core.round6(need - out.slice(0, -1).reduce(function (a, x) { return a + x.q; }, 0));
+  out[out.length - 1].q = diff;
+  out.forEach(function (x) {
+    if (x.q - (have[x.loc] || 0) > Core.EPS) throw new Error('V umístění „' + locName_(x.loc) + '“ je jen ' + Core.fmt(have[x.loc] || 0, 3) + ', požadováno ' + Core.fmt(x.q, 3) + '.');
+  });
+  return out;
+}
+
+function partsNote_(parts) {
+  return 'z: ' + parts.map(function (x) { return locName_(x.loc) + ' ' + Core.fmt(x.q, 3); }).join(', ');
+}
+
+// parts: už zkontrolovaný rozpis, nebo null (FIFO přes všechna umístění)
+function applyIssue_(it, cat, qty, note, noteExtra, action, detailExtra, parts) {
   if (it.stav - qty < -Core.EPS) throw new Error('Skladem je jen ' + Core.fmt(it.stav, 3) + '.');
-  const r = consumeFifo_(it, qty);
+  let r;
+  if (parts) {
+    r = { consumed: [], total: 0 };
+    let priced = true;
+    parts.forEach(function (x) {
+      const c = consumeFifo_(it, x.q, x.loc);
+      r.consumed = r.consumed.concat(c.consumed);
+      if (c.total === '') priced = false; else r.total += c.total;
+    });
+    r.total = priced ? Core.round2(r.total) : '';
+  } else {
+    r = consumeFifo_(it, qty);
+  }
   it.stav = Core.round6(it.stav - qty);
   if (Math.abs(it.stav) < Core.EPS) it.stav = 0;
   it.updated = now_();
   writeItem_(it, false);
   const unitPrice = r.total === '' ? '' : Core.round6(r.total / qty);
-  const row = log_(it, action || 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, Object.assign({ consumed: r.consumed }, detailExtra || {}), [note, noteExtra].filter(Boolean).join(' · '));
+  const row = log_(it, action || 'výdej', -qty, it.stav, cat.unit, unitPrice, r.total, Object.assign({ consumed: r.consumed }, detailExtra || {}), [note, noteExtra, parts ? partsNote_(parts) : ''].filter(Boolean).join(' · '));
   return { row: row, total: r.total };
 }
 
@@ -831,10 +925,23 @@ function issue_(req) {
   const it = findItem_(req.id);
   if (!it) throw new Error('Položka neexistuje.');
   const cat = categoryOrFail_(it.cat);
-  const q = Core.toStockQty(it, cat.unit, req.qty, req.unit);
-  if (q.error) throw new Error(q.error);
   const asU = Core.str(req.unit) && Core.str(req.unit) !== cat.unit ? Core.str(req.unit) : '';
-  applyIssue_(it, cat, q.qty, '', asU ? 'zadáno v ' + asU + ': ' + Core.fmt(Core.parseNumber(req.qty), 3) : '');
+  let qty, parts = null, entered = req.qty;
+  if (Array.isArray(req.parts) && req.parts.length) {
+    parts = req.parts.map(function (x) {
+      const q = Core.toStockQty(it, cat.unit, x.qty, req.unit);
+      if (q.error) throw new Error(q.error);
+      return { loc: x.loc, q: q.qty };
+    });
+    qty = Core.round6(parts.reduce(function (a, x) { return a + x.q; }, 0));
+    entered = req.parts.reduce(function (a, x) { return a + (Core.parseNumber(x.qty) || 0); }, 0);
+    parts = checkParts_(it, parts, qty);
+  } else {
+    const q = Core.toStockQty(it, cat.unit, req.qty, req.unit);
+    if (q.error) throw new Error(q.error);
+    qty = q.qty;
+  }
+  applyIssue_(it, cat, qty, '', asU ? 'zadáno v ' + asU + ': ' + Core.fmt(Core.parseNumber(entered), 3) : '', undefined, undefined, parts);
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
@@ -846,25 +953,163 @@ function setStock_(req) {
   if (isNaN(n) || n < 0 || n > 1e7) throw new Error('Stav musí být číslo od 0.');
   const target = Core.round6(n);
   if (cat.unit === 'ks' && !Core.altsOf(it).length && !Core.isInt(target)) throw new Error('Počet kusů musí být celé číslo.');
-  const diff = Core.round6(target - it.stav);
+  const hasLoc = req.loc !== undefined && req.loc !== null;
+  const loc = hasLoc ? Core.str(req.loc) : undefined;
+  if (hasLoc && loc !== '' && !readLocations_().some(function (l) { return l.id === loc; })) throw new Error('Vyber platné umístění.');
+  const current = hasLoc ? (stockByLoc_(it.id)[loc] || 0) : it.stav;
+  const diff = Core.round6(target - current);
   if (Math.abs(diff) < Core.EPS) return Object.assign({ ok: true }, itemOut_(it.id));
+  const where = hasLoc ? 'umístění: ' + locName_(loc) : '';
   if (diff > 0) {
-    const batchId = appendBatch_(it.id, today_(), { qty: diff, unitPrice: '', total: '' }, '', 'oprava stavu');
-    it.stav = target;
+    const dest = hasLoc ? loc : (readLocations_()[0] || { id: '' }).id;
+    if (dest === '') throw new Error('Do „Nezatříděno“ se přidávat nedá, vyber umístění.');
+    const batchId = appendBatch_(it.id, today_(), { qty: diff, unitPrice: '', total: '' }, '', 'oprava stavu', dest);
+    it.stav = Core.round6(it.stav + diff);
     it.updated = now_();
     writeItem_(it, false);
-    log_(it, 'oprava stavu', diff, it.stav, cat.unit, '', '', { batch: batchId }, '');
+    log_(it, 'oprava stavu', diff, it.stav, cat.unit, '', '', { batch: batchId }, where || 'umístění: ' + locName_(dest));
   } else {
-    const r = consumeFifo_(it, -diff);
-    it.stav = target;
+    const r = consumeFifo_(it, -diff, loc);
+    it.stav = Core.round6(it.stav + diff);
     it.updated = now_();
     writeItem_(it, false);
-    log_(it, 'oprava stavu', diff, it.stav, cat.unit, '', '', { consumed: r.consumed }, '');
+    log_(it, 'oprava stavu', diff, it.stav, cat.unit, '', '', { consumed: r.consumed }, where);
   }
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
-const UNDOABLE = ['naskladnění', 'výdej', 'oprava stavu'];
+// přesun zásoby mezi umístěními; req: { id, from ('' = nezatříděno), to, qty, unit }
+function moveStock_(req) {
+  const it = findItem_(req.id);
+  if (!it) throw new Error('Položka neexistuje.');
+  const cat = categoryOrFail_(it.cat);
+  const locs = readLocations_();
+  const from = Core.str(req.from), to = Core.str(req.to);
+  if (!locs.some(function (l) { return l.id === to; })) throw new Error('Vyber cílové umístění.');
+  if (from === to) throw new Error('Zdrojové a cílové umístění jsou stejné.');
+  if (from !== '' && !locs.some(function (l) { return l.id === from; })) throw new Error('Vyber platné zdrojové umístění.');
+  const q = Core.toStockQty(it, cat.unit, req.qty, req.unit);
+  if (q.error) throw new Error(q.error);
+  if (q.qty <= 0) throw new Error('Množství musí být větší než 0.');
+  const batches = itemBatches_(it.id).filter(function (b) { return b.loc === from; });
+  const r = Core.fifoConsume(batches, q.qty);
+  if (!r.ok) throw new Error('V umístění „' + locName_(from) + '“ je jen ' + Core.fmt(r.available, 3) + '.');
+  const moves = [];
+  r.consumed.forEach(function (x) {
+    const b = batches.filter(function (y) { return y.id === x.id; })[0];
+    if (Math.abs(b.left - x.q) < Core.EPS) {
+      sheet_(SH.BATCHES).getRange(b.row, 10).setValue(to);
+      b.loc = to;
+      moves.push({ batch: b.id, q: x.q });
+    } else {
+      setBatchLeft_(b, b.left - x.q);
+      const total = b.unitPrice === '' ? '' : Core.round2(b.unitPrice * x.q);
+      const nid = appendBatch_(it.id, b.date, { qty: x.q, unitPrice: b.unitPrice, total: total }, b.supplier, b.note, to);
+      moves.push({ batch: b.id, to: nid, q: x.q });
+    }
+  });
+  _batches = null;
+  it.updated = now_();
+  writeItem_(it, false);
+  log_(it, 'přesun', 0, it.stav, cat.unit, '', '', { moves: moves, from: from, to: to, q: q.qty }, locName_(from) + ' → ' + locName_(to) + ': ' + Core.fmt(q.qty, 3));
+  return Object.assign({ ok: true }, itemOut_(it.id));
+}
+
+// ---------- umístění ----------
+
+function ensureLocationsSheet_() {
+  if (!ss_().getSheetByName(SH.LOCATIONS)) {
+    const rows = DEFAULT_LOCATIONS.map(function (n, i) { return ['U-' + ('000' + (i + 1)).slice(-4), n]; });
+    makeSheet_(SH.LOCATIONS, LOC_HEADERS, rows, [1, 2]);
+    PropertiesService.getScriptProperties().setProperty('SEQ_U', String(rows.length));
+    _shCache = {};
+  }
+  const bs = ss_().getSheetByName(SH.BATCHES);
+  if (bs && Core.str(bs.getRange(1, 10).getValue()) === '') bs.getRange(1, 10).setValue(BATCH_LOC_HEADER).setFontWeight('bold');
+}
+
+function readLocations_() {
+  if (_locs) return _locs;
+  ensureLocationsSheet_();
+  _locs = readRows_(SH.LOCATIONS, 2).map(function (r, i) {
+    return { row: i + 2, id: str_(r[0]), name: str_(r[1]) };
+  }).filter(function (l) { return l.id !== '' && l.name !== ''; });
+  return _locs;
+}
+
+// umístění dávky: známé ID, jinak '' (nezatříděno) – i když řádek umístění někdo ve Sheetu smazal
+function effLoc_(raw) {
+  const id = Core.str(raw);
+  if (id === '') return '';
+  return (_locs || readLocations_()).some(function (l) { return l.id === id; }) ? id : '';
+}
+
+function locName_(id) {
+  const l = readLocations_().filter(function (x) { return x.id === id; })[0];
+  return l ? l.name : 'Nezatříděno';
+}
+
+function publicLocations_() {
+  return readLocations_().map(function (l) { return { id: l.id, name: l.name }; });
+}
+
+function locNameArg_(v, excludeId) {
+  const name = Core.str(v).replace(/\s+/g, ' ');
+  if (!name) throw new Error('Zadej název umístění.');
+  if (name.length > LOC_NAME_MAX) throw new Error('Název umístění může mít nejvýš ' + LOC_NAME_MAX + ' znaků.');
+  if (Core.fold(name) === Core.fold('Nezatříděno')) throw new Error('Tento název je vyhrazený pro zásobu bez umístění.');
+  if (readLocations_().some(function (l) { return l.id !== excludeId && Core.fold(l.name) === Core.fold(name); })) throw new Error('Umístění s tímto názvem už existuje.');
+  return name;
+}
+
+function locationAdd_(req) {
+  const name = locNameArg_(req.name, '');
+  const id = allocId_('U', readLocations_().map(function (l) { return l.id; }));
+  sheet_(SH.LOCATIONS).appendRow([id, name]);
+  _locs = null; _batches = null;
+  return { ok: true, locations: publicLocations_() };
+}
+
+function locationRename_(req) {
+  const l = readLocations_().filter(function (x) { return x.id === Core.str(req.id); })[0];
+  if (!l) throw new Error('Umístění neexistuje.');
+  const name = locNameArg_(req.name, l.id);
+  sheet_(SH.LOCATIONS).getRange(l.row, 2).setValue(name);
+  _locs = null;
+  return { ok: true, locations: publicLocations_() };
+}
+
+function locationDelete_(req) {
+  const locs = readLocations_();
+  const l = locs.filter(function (x) { return x.id === Core.str(req.id); })[0];
+  if (!l) throw new Error('Umístění neexistuje.');
+  const used = readBatches_().filter(function (b) { return b.loc === l.id && b.left > 0; });
+  if (used.length) {
+    const n = {};
+    used.forEach(function (b) { n[b.item] = true; });
+    throw new Error('V umístění „' + l.name + '“ je zásoba (' + Object.keys(n).length + ' položek). Nejdřív ji přesuň jinam.');
+  }
+  if (locs.length <= 1) throw new Error('Musí zůstat aspoň jedno umístění.');
+  sheet_(SH.LOCATIONS).deleteRow(l.row);
+  _locs = null; _batches = null;
+  return { ok: true, locations: publicLocations_() };
+}
+
+// přesune umístění v seznamu o jedno nahoru/dolů (první = hlavní)
+function locationMove_(req) {
+  const locs = readLocations_();
+  const i = locs.map(function (x) { return x.id; }).indexOf(Core.str(req.id));
+  if (i < 0) throw new Error('Umístění neexistuje.');
+  const j = req.dir === 'up' ? i - 1 : (req.dir === 'down' ? i + 1 : -1);
+  if (j < 0 || j >= locs.length) return { ok: true, locations: publicLocations_() };
+  const sh = sheet_(SH.LOCATIONS);
+  sh.getRange(locs[i].row, 1, 1, 2).setValues([[locs[j].id, locs[j].name]]);
+  sh.getRange(locs[j].row, 1, 1, 2).setValues([[locs[i].id, locs[i].name]]);
+  _locs = null;
+  return { ok: true, locations: publicLocations_() };
+}
+
+const UNDOABLE = ['naskladnění', 'výdej', 'oprava stavu', 'přesun'];
 
 function undo_(req) {
   const it = findItem_(req.id);
@@ -878,13 +1123,54 @@ function undo_(req) {
   try { detail = JSON.parse(last.detail || '{}'); } catch (e) { detail = {}; }
   const batches = itemBatches_(it.id);
   let newStav = it.stav;
-  if (detail.batch) {
-    const b = batches.filter(function (x) { return x.id === detail.batch; })[0];
-    if (!b) throw new Error('Dávka už neexistuje, vrácení nejde provést.');
-    if (Math.abs(b.left - b.qty) > Core.EPS) throw new Error('Dávka už byla částečně spotřebována, vrácení nejde provést.');
-    newStav = Core.round6(it.stav - b.qty);
+  const addedIds = detail.batches || (detail.batch ? [detail.batch] : []);
+  if (last.action === 'přesun') {
+    // vrácení přesunu: celé dávky se vrátí do původního místa, rozdělené se slijí zpět do zdrojové dávky
+    const from = Core.str(detail.from);
+    const mv = detail.moves || [];
+    if (!mv.length) throw new Error('Tento záznam nejde vrátit.');
+    if (from !== '' && !readLocations_().some(function (l) { return l.id === from; })) throw new Error('Původní umístění už neexistuje, vrácení nejde provést.');
+    const cur = readBatches_();
+    const find = function (id) { return cur.filter(function (y) { return y.id === id; })[0]; };
+    mv.forEach(function (x) {
+      const b = find(x.batch);
+      if (!b) throw new Error('Dávka ' + x.batch + ' už neexistuje, vrácení nejde provést.');
+      if (x.to) {
+        const n = find(x.to);
+        if (!n || Math.abs(n.left - n.qty) > Core.EPS || Math.abs(n.qty - x.q) > Core.EPS) throw new Error('Přesunutá zásoba už byla použita, vrácení nejde provést.');
+      } else if (Math.abs(b.left - x.q) > Core.EPS || b.loc !== Core.str(detail.to)) {
+        throw new Error('Přesunutá zásoba už byla použita, vrácení nejde provést.');
+      }
+    });
+    const toDelete = [];
+    mv.forEach(function (x) {
+      const b = find(x.batch);
+      if (x.to) {
+        setBatchLeft_(b, Core.round6(b.left + x.q));
+        toDelete.push(find(x.to));
+      } else {
+        sheet_(SH.BATCHES).getRange(b.row, 10).setValue(from);
+      }
+    });
+    toDelete.sort(function (a, b) { return b.row - a.row; }).forEach(function (b) { sheet_(SH.BATCHES).deleteRow(b.row); });
+    _batches = null;
+    sheet_(SH.LOG).getRange(last.row, 5).setValue(last.action + ' (vráceno)');
+    it.updated = now_();
+    writeItem_(it, false);
+    log_(it, 'vrácení', 0, it.stav, cat.unit, '', '', null, 'vráceno: přesun ' + locName_(from) + ' ← ' + locName_(Core.str(detail.to)));
+    return Object.assign({ ok: true }, itemOut_(it.id));
+  }
+  if (addedIds.length) {
+    const bs = addedIds.map(function (id) {
+      const b = batches.filter(function (x) { return x.id === id; })[0];
+      if (!b) throw new Error('Dávka už neexistuje, vrácení nejde provést.');
+      if (Math.abs(b.left - b.qty) > Core.EPS) throw new Error('Dávka už byla částečně spotřebována nebo přesunuta, vrácení nejde provést.');
+      return b;
+    });
+    const qty = Core.round6(bs.reduce(function (a, b) { return a + b.qty; }, 0));
+    newStav = Core.round6(it.stav - qty);
     if (newStav < -Core.EPS) throw new Error('Vrácením by stav klesl pod nulu.');
-    sheet_(SH.BATCHES).deleteRow(b.row);
+    bs.slice().sort(function (a, b) { return b.row - a.row; }).forEach(function (b) { sheet_(SH.BATCHES).deleteRow(b.row); });
     _batches = null;
   } else if (detail.consumed && detail.consumed.length) {
     let back = 0;
@@ -1147,6 +1433,17 @@ function productIssue_(req) {
       return Core.describe(it, readCategories_(), readFields_()) + ' (chybí ' + Core.fmt(m.missing, 3) + ' ' + (cat ? cat.unit : '') + ')';
     }).join('; ') + '.', { missing: needs.missing });
   }
+  // odkud se materiál vezme: alloc { idPoložky: [{ loc, q }] } (q v jednotce skladu); bez něj FIFO přes všechna umístění
+  const alloc = req.alloc && typeof req.alloc === 'object' ? req.alloc : null;
+  const partsOf = {};
+  if (alloc) {
+    needs.needs.forEach(function (n) {
+      if (n.need <= Core.EPS) return;
+      const it = byId[n.item];
+      const label = Core.describe(it, readCategories_(), readFields_());
+      try { partsOf[n.item] = checkParts_(it, alloc[n.item], n.need); } catch (e) { throw new Error(label + ': ' + e.message); }
+    });
+  }
   const rate = readRate_();
   const labor = Core.productCost(p, byId, {}, units, rate, 0);   // z ní jen práce a sazba; materiál se počítá ze skutečné spotřeby
   const id = allocId_('VP', readProductIssues_().map(function (x) { return x.id; }));
@@ -1157,7 +1454,7 @@ function productIssue_(req) {
     if (Math.abs(n.used - n.planned) > Core.EPS) edited = true;
     if (n.need <= Core.EPS) { lines.push({ item: n.item, planned: n.planned, used: 0, unit: n.unit, cost: 0 }); return; }
     const it = findItem_(n.item);
-    const r = applyIssue_(it, categoryOrFail_(it.cat), n.need, note, '', PRODUCT_ISSUE_ACTION, { vydej: id });
+    const r = applyIssue_(it, categoryOrFail_(it.cat), n.need, note, '', PRODUCT_ISSUE_ACTION, { vydej: id }, partsOf[n.item] || null);
     if (r.total === '') complete = false; else materialTotal += r.total;
     lines.push({ item: n.item, planned: n.planned, used: n.used, unit: n.unit, cost: r.total });
   });

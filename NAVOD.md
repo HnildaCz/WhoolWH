@@ -71,3 +71,14 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - Smazání návodu odstraní soubor z Disku i ze Sheetu; smazání produktu smaže i jeho návody.
 - Nahrávání vyžaduje připojení (soubor se neukládá do fronty v telefonu). Ve Sheetu vznikne list `Návody` sám, `setup` není potřeba.
 - Nahraď `Core.gs` a `Code.gs` v Apps Scriptu. Udělej novou verzi nasazení. Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.
+
+## Aktualizace: umístění materiálu (iterace D)
+
+- **Seznam umístění** je v Nastavení (nahoře) a ve Sheetu v listu `Umístění` (ID + název). **První umístění je hlavní.** V aplikaci jde místo přidat, přejmenovat, posunout nahoru/dolů a smazat. Smazat jde jen prázdné umístění a vždy musí zůstat aspoň jedno. Výchozí jsou „Skříň obývák" a „Skříň ložnice".
+- **Stávající zásoba** (a zásoba v umístění, které někdo ručně smaže ve Sheetu) je v umístění **Nezatříděno**. Přesuň ji v detailu položky tlačítkem **Přesunout**. Do „Nezatříděno" se nic nového přidat nedá, jde z něj jen vydávat a přesouvat.
+- **Naskladnění** (i nová položka s počátečním množstvím, i přes skener): umístění je předvyplněné hlavním místem. „＋ Rozdělit do dalšího místa" rozdělí příjem do víc míst (první místo dostane zbytek množství). Cena se rozpočítá úměrně.
+- **Vydání:** aplikace předvyplní první umístění v seznamu, kde množství stačí. Když v jednom místě nestačí, objeví se výzva „zbytek vezmi z:" a vybereš další místo. Uvnitř umístění se bere nejstarší dávka první (FIFO).
+- **Vyskladnění produktu:** u každého materiálu je „Odkud vzít materiál" se stejným předvyplněním a možností změnit.
+- **Oprava stavu** se dělá pro jedno vybrané umístění. **Přesunout** přesune množství mezi místy včetně ceny a data dávek. Detail položky ukazuje celkem i rozpis po umístěních, historie nese poznámku, odkud a kam. Množství jde zadat v libovolné jednotce položky (u vlny i v gramech). Přesun jde vrátit tlačítkem „Vrátit zpět" nebo „Vrátit poslední operaci", pokud se přesunutá zásoba mezitím nepoužila.
+- Starší nedoručené požadavky z fronty v telefonu (bez umístění) se zpracují automaticky: příjem do hlavního místa, výdej podle FIFO přes všechna místa.
+- Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení. List `Umístění` a sloupec `Umístění` v listu `Dávky` se vytvoří sám při prvním použití (nebo spuštěním `setup`). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.

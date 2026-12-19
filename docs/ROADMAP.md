@@ -1,6 +1,6 @@
 # Plán dalších úprav (dohodnuto 19. 12. 2026)
 
-Pořadí: **A** naskladnění v jiné jednotce (hotovo) → **B** záložka Prodeje (hotovo) → **C** PDF návody (hotovo) → **D** umístění materiálu.
+Pořadí: **A** naskladnění v jiné jednotce (hotovo) → **B** záložka Prodeje (hotovo) → **C** PDF návody (hotovo) → **D** umístění materiálu (hotovo).
 Po každé iteraci nasazení a vyzkoušení.
 
 ## A – naskladnění v jiné jednotce (hotovo)
@@ -23,3 +23,8 @@ Po každé iteraci nasazení a vyzkoušení.
 - Příjem: umístění povinné, jde rozdělit do více míst. Výdej: povinné aspoň jedno místo, jde víc; při nedostatku v místě aplikace upozorní a zeptá se, odkud vzít zbytek.
 - Výdej produktu: seznam materiálů, u každého předvyplněné místo. Oprava stavu platí pro jedno vybrané místo.
 - Přehled položky: celkem + rozpis po místech.
+
+## Interní TODO / nápady
+- Limit velikosti PDF návodu (teď pevně 15 MB v `Core.MAX_MANUAL_BYTES`): případně udělat nastavitelný v configu (Nastavení / list `Nastavení`) se pevným stropem. Podmínka: ověřit v praxi, co Apps Script při nahrání ~20 MB (base64) vůbec unese.
+- Poznámka „Má návod" s odkazem přímo v okně Vyskladnit produkt (zatím vynecháno).
+- Přejmenování PDF návodu / vlastní název při nahrání (zatím název podle souboru).

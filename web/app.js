@@ -64,6 +64,7 @@
   function normData(d) {
     var x = d || { categories: [], fields: [], lists: {}, items: [], batches: [] };
     if (!x.products) x.products = [];
+    if (!x.locations) x.locations = [];
     if (!x.settings) x.settings = { rate: 0, reserve: Core.DEFAULT_RESERVE };
     if (x.settings.reserve === undefined) x.settings.reserve = Core.DEFAULT_RESERVE;
     return x;
@@ -242,6 +243,7 @@
       d.products.forEach(function (x, n) { if (x.id === res.product.id) pi = n; });
       if (pi >= 0) d.products[pi] = res.product; else d.products.push(res.product);
     }
+    if (res.locations) d.locations = res.locations;
     if (res.deletedProduct) d.products = d.products.filter(function (x) { return x.id !== res.deletedProduct; });
     if (res.settings) d.settings = res.settings;
     saveCache();
@@ -668,9 +670,42 @@
     return used.length ? used.join(', ') : name;
   }
 
+  function locationsCard() {
+    var card = h('div', { class: 'card', id: 'loccard' });
+    card.appendChild(h('div', { class: 'row' }, h('b', { class: 'grow', text: 'Umístění' }), h('span', { class: 'muted small', text: 'první = hlavní' })));
+    var list = locations();
+    var used = {};
+    S.data.batches.forEach(function (b) { used[b.loc] = true; });
+    list.forEach(function (l, i) {
+      card.appendChild(h('div', { class: 'row locset', 'data-id': l.id },
+        h('div', { class: 'grow' }, h('div', { text: l.name }), i === 0 ? h('div', { class: 'muted small', text: 'hlavní umístění' }) : null),
+        h('button', { class: 'btn small', type: 'button', 'aria-label': 'Posunout nahoru ' + l.name, text: '↑', disabled: i === 0, onclick: function () { locCall('locationMove', { id: l.id, dir: 'up' }); } }),
+        h('button', { class: 'btn small', type: 'button', 'aria-label': 'Posunout dolů ' + l.name, text: '↓', disabled: i === list.length - 1, onclick: function () { locCall('locationMove', { id: l.id, dir: 'down' }); } }),
+        h('button', { class: 'btn small', type: 'button', 'aria-label': 'Přejmenovat ' + l.name, text: 'Přejmenovat', onclick: function () {
+          textPrompt('Přejmenovat umístění', 'Název', l.name, 'Uložit').then(function (v) { if (v) locCall('locationRename', { id: l.id, name: v }); });
+        } }),
+        h('button', { class: 'btn small danger', type: 'button', 'aria-label': 'Smazat ' + l.name, text: 'Smazat', onclick: function () {
+          if (used[l.id]) { toast('V umístění „' + l.name + '“ je zásoba. Nejdřív ji přesuň jinam.', 'err'); return; }
+          choose('Smazat umístění?', '„' + l.name + '“ se odstraní ze seznamu.', [{ label: 'Smazat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) { if (a) locCall('locationDelete', { id: l.id }); });
+        } })));
+    });
+    var unsorted = S.data.batches.filter(function (b) { return !locations().some(function (l) { return l.id === b.loc; }); });
+    if (unsorted.length) card.appendChild(h('div', { class: 'banner', text: 'Část zásoby je „Nezatříděno“. Přesuň ji v detailu položky tlačítkem Přesunout.' }));
+    card.appendChild(h('button', { class: 'btn small', type: 'button', style: 'margin-top:8px', text: '＋ Přidat umístění', onclick: function () {
+      textPrompt('Nové umístění', 'Název', '', 'Přidat').then(function (v) { if (v) locCall('locationAdd', { name: v }); });
+    } }));
+    return card;
+  }
+
+  // změny seznamu umístění jdou přímo na server (bez fronty), ať se hned ukáže případná chyba
+  function locCall(action, fields) {
+    return directCall(action, fields).catch(function (e) { toast(e.net ? 'Bez připojení – seznam umístění nejde změnit.' : (e.message || 'Změna se nezdařila.'), 'err'); });
+  }
+
   function renderSettings() {
     var view = $('view');
     clear(view);
+    view.appendChild(locationsCard());
     view.appendChild(h('h2', { text: 'Kategorie a pole' }));
     S.data.categories.forEach(function (c) {
       var card = h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'grow', text: c.name }), h('span', { class: 'muted small', text: 'stav v ' + c.unit })));
@@ -1015,7 +1050,12 @@
 
       stockBox.appendChild(h('b', { text: 'Počáteční naskladnění (nepovinné)' }));
       stockBox.appendChild(unitBox);
+      var picker = receivePicker(function () { return Core.parseNumber(qty.value); }, function () { return curUnit(); });
+      qty.addEventListener('input', picker.refresh);
+      unitSel.addEventListener('change', picker.refresh);
       stockBox.appendChild(h('label', { class: 'f' }, qtyLabel, qty));
+      stockBox.appendChild(h('div', { class: 'muted small', text: 'Umístění' }));
+      stockBox.appendChild(picker.node);
       stockBox.appendChild(h('label', { class: 'f' }, priceLabel, price));
       stockBox.appendChild(h('label', { class: 'f' }, h('span', { text: 'Datum nákupu' }), date));
       stockBox.appendChild(h('label', { class: 'f' }, h('span', { text: 'Dodavatel' }), supplier));
@@ -1045,7 +1085,9 @@
           var tot = totalPrice();
           var mb = Core.makeBatch(c.unit, q.qty, tot ? '' : price.value, tot ? price.value : '', iu !== c.unit);
           if (mb.error) { showErr(err, mb.error); return; }
-          fields.initial = { qty: qty.value, unit: iu, date: date.value || todayStr(), supplier: supplier.value.trim() };
+          var pk = picker.get();
+          if (pk.error) { showErr(err, pk.error); return; }
+          fields.initial = { qty: qty.value, parts: pk.parts, unit: iu, date: date.value || todayStr(), supplier: supplier.value.trim() };
           if (tot) fields.initial.priceTotal = price.value; else fields.initial.price = price.value;
         }
         act(btn, err, 'itemCreate', fields).then(function (r) {
@@ -1165,7 +1207,9 @@
     var bt = batchesOf(id);
     var avg = Core.averageUnitPrice(bt);
     if (avg !== null) rows.push(['Průměrná nákupní cena', Core.fmt(avg, unit !== 'ks' ? 4 : 2) + ' Kč/' + unit]);
-    body.appendChild(h('table', { class: 'kv' }, rows.map(function (r) { return h('tr', {}, h('td', { text: r[0] }), h('td', { text: String(r[1]) })); })));
+    var sl = stockLocs(it);
+    if (sl.length) rows.push(['Umístění', sl.map(function (x) { return x.name + ': ' + Core.fmt(x.qty, 3) + ' ' + unit; }).join('\n')]);
+    body.appendChild(h('table', { class: 'kv' }, rows.map(function (r) { return h('tr', {}, h('td', { text: r[0] }), h('td', { class: r[0] === 'Umístění' ? 'pre' : '', text: String(r[1]) })); })));
 
     body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
       h('button', { class: 'btn primary grow', text: '＋ Naskladnit', onclick: function () { openReceive(it); } }),
@@ -1175,20 +1219,21 @@
     if (!bt.length) body.appendChild(h('div', { class: 'muted', text: 'Žádné dávky.' }));
     bt.slice().sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : Core.idNumber(a.id) - Core.idNumber(b.id)); }).forEach(function (b) {
       body.appendChild(h('div', { class: 'row small', style: 'padding:4px 0;border-bottom:1px solid var(--line)' },
-        h('div', { class: 'grow', text: fmtDate(b.date) + (b.supplier ? ' · ' + b.supplier : '') }),
+        h('div', { class: 'grow', text: fmtDate(b.date) + (b.supplier ? ' · ' + b.supplier : '') + ' · ' + locName(b.loc) }),
         h('div', { text: 'zbývá ' + Core.fmt(b.left, 2) + ' z ' + Core.fmt(b.qty, 2) + ' ' + unit + ' · ' + (b.unitPrice === '' ? 'bez ceny' : Core.fmt(b.unitPrice, unit !== 'ks' ? 4 : 2) + ' Kč/' + unit) })));
     });
 
     body.appendChild(h('div', { class: 'row', style: 'margin-top:14px' },
       h('button', { class: 'btn small', text: '✎ Upravit', onclick: function () { openEdit(it); } }),
       h('button', { class: 'btn small', text: 'Oprava stavu', onclick: function () { openSetStock(it); } }),
+      h('button', { class: 'btn small', text: 'Přesunout', onclick: function () { openMove(it); } }),
       h('button', { class: 'btn small', text: 'Vrátit poslední operaci', onclick: function (e) { doUndo(it, e.target); } }),
       h('button', { class: 'btn small', text: 'Historie', onclick: function () { openItemHistory(it); } }),
       h('button', { class: 'btn small danger', text: 'Smazat', onclick: function () { askDelete(it); } })));
   }
 
   function doUndo(it, btn) {
-    choose('Vrátit poslední operaci?', 'Vrátí se poslední naskladnění, výdej nebo oprava stavu této položky.', [
+    choose('Vrátit poslední operaci?', 'Vrátí se poslední naskladnění, výdej, přesun nebo oprava stavu této položky.', [
       { label: 'Vrátit', value: 'y', cls: 'primary' }, { label: 'Zrušit', value: null }]).then(function (a) {
       if (!a) return;
       mutate('undo', { id: it.id }).then(function (r) { if (r && !r.queued) { S.flash = { id: it.id, text: 'Poslední operace vrácena.' }; refreshDetail(); } })
@@ -1215,6 +1260,136 @@
     return { g: 'Gramy', m: 'Metry' }[u] || u;
   }
 
+
+  // ====================== umístění ======================
+
+  function locations() { return S.data.locations || []; }
+  function locName(id) { var l = locations().filter(function (x) { return x.id === id; })[0]; return l ? l.name : Core.UNSORTED_NAME; }
+  function mainLoc() { return locations().length ? locations()[0].id : ''; }
+  // zásoba položky po umístěních (jen kladná), pořadí: hlavní první, nezatříděno nakonec
+  function stockLocs(it) { return Core.locStock(S.data.batches, it.id, locations()); }
+  function locOption(l, sel, extra) { return h('option', { value: l.id, selected: sel }, l.name + (extra ? ' · ' + extra : '')); }
+
+  /**
+   * Výběr umístění při příjmu. První řádek dostává zbytek množství, další řádky mají vlastní množství.
+   * getTotal(): celkové zadané množství (číslo nebo NaN), unitText(): jednotka pro popisek.
+   * get() vrací { parts: [{ loc, qty }] } nebo { error }.
+   */
+  function receivePicker(getTotal, unitText) {
+    var node = h('div', { class: 'locpick' });
+    var rows = [{ loc: mainLoc(), qty: '' }];
+    var render = function () {
+      clear(node);
+      var total = getTotal();
+      var others = rows.slice(1).reduce(function (s, r) { var n = Core.parseNumber(r.qty); return s + (isNaN(n) ? 0 : n); }, 0);
+      rows.forEach(function (r, i) {
+        var used = rows.filter(function (x, k) { return k !== i; }).map(function (x) { return x.loc; });
+        var sel = h('select', { 'aria-label': i === 0 ? 'Umístění' : 'Další umístění ' + i });
+        locations().filter(function (l) { return used.indexOf(l.id) < 0; }).forEach(function (l) { sel.appendChild(locOption(l, l.id === r.loc)); });
+        sel.addEventListener('change', function () { r.loc = sel.value; render(); });
+        var right;
+        if (i === 0) {
+          var rest = isNaN(total) ? null : Core.round6(total - others);
+          right = h('div', { class: 'locqty muted', text: rest === null ? '' : (rest > 0 ? Core.fmt(rest, 3) + ' ' + unitText() : '0') });
+        } else {
+          var q = h('input', { type: 'text', inputmode: 'decimal', value: r.qty, 'aria-label': 'Množství v umístění ' + i, placeholder: unitText() });
+          q.addEventListener('input', function () { r.qty = q.value; var t0 = node.querySelector('.locqty'); if (t0) { var tt = getTotal(); var ot = rows.slice(1).reduce(function (s, x) { var n = Core.parseNumber(x.qty); return s + (isNaN(n) ? 0 : n); }, 0); t0.textContent = isNaN(tt) ? '' : (tt - ot > 0 ? Core.fmt(Core.round6(tt - ot), 3) + ' ' + unitText() : '0'); } });
+          right = h('div', { class: 'row', style: 'gap:6px;flex:1' }, q, h('button', { type: 'button', class: 'btn small', 'aria-label': 'Odebrat umístění ' + i, text: '✕', onclick: function () { rows.splice(i, 1); render(); } }));
+        }
+        node.appendChild(h('div', { class: 'row locrow' }, h('div', { class: 'grow' }, sel), right));
+      });
+      if (rows.length < locations().length) {
+        node.appendChild(h('button', { type: 'button', class: 'btn small', text: '＋ Rozdělit do dalšího místa', onclick: function () {
+          var used = rows.map(function (x) { return x.loc; });
+          var next = locations().filter(function (l) { return used.indexOf(l.id) < 0; })[0];
+          if (next) { rows.push({ loc: next.id, qty: '' }); render(); }
+        } }));
+      }
+    };
+    render();
+    return {
+      node: node,
+      refresh: function () { var t0 = node.querySelector('.locqty'); if (!t0) return; var tt = getTotal(); var ot = rows.slice(1).reduce(function (s, x) { var n = Core.parseNumber(x.qty); return s + (isNaN(n) ? 0 : n); }, 0); t0.textContent = isNaN(tt) ? '' : (tt - ot > 0 ? Core.fmt(Core.round6(tt - ot), 3) + ' ' + unitText() : '0'); },
+      get: function () {
+        if (!locations().length) return { error: 'Nejdřív přidej aspoň jedno umístění v Nastavení.' };
+        var total = getTotal();
+        if (isNaN(total) || total <= 0) return { error: 'Zadej množství.' };
+        var parts = [], sum = 0;
+        for (var i = 1; i < rows.length; i++) {
+          var n = Core.parseNumber(rows[i].qty);
+          if (isNaN(n) || n <= 0) return { error: 'Zadej množství u každého dalšího umístění.' };
+          sum += n; parts.push({ loc: rows[i].loc, qty: rows[i].qty.trim() });
+        }
+        var rest = Core.round6(total - sum);
+        if (rest <= 0) return { error: 'Do prvního umístění nezbývá nic. Zmenši množství v dalších místech.' };
+        parts.unshift({ loc: rows[0].loc, qty: Core.fmt(rest, 6) });
+        return { parts: parts };
+      }
+    };
+  }
+
+  /**
+   * Výběr odkud vzít množství. list = zásoba po umístěních (Core.locStock). setNeed(n) přepočítá rozpis;
+   * když v jednom místě množství nestačí, přibude výběr dalšího místa pro zbytek.
+   */
+  function allocPicker(list, unitText, quietShort) {
+    var node = h('div', { class: 'locpick' });
+    var sel = [];
+    var need = 0;
+    var avail = function (id) { var x = list.filter(function (l) { return l.id === id; })[0]; return x ? x.qty : 0; };
+    var compute = function () {
+      var rest = need, parts = [];
+      sel.forEach(function (id) {
+        if (rest <= EPS) return;
+        var take = Math.min(avail(id), rest);
+        if (take > EPS) { parts.push({ loc: id, q: Core.round6(take) }); rest = Core.round6(rest - take); }
+      });
+      return { parts: parts, rest: rest > EPS ? rest : 0 };
+    };
+    var fill = function () {
+      if (!sel.length && list.length) sel.push(Core.suggestAlloc(need > 0 ? need : 0.000001, list).parts[0] ? Core.suggestAlloc(need > 0 ? need : 0.000001, list).parts[0].loc : list[0].id);
+      var guard = 0;
+      var c = compute();
+      while (c.rest > EPS && guard++ < 20) {
+        var unused = list.filter(function (l) { return sel.indexOf(l.id) < 0; }).sort(function (a, b) { return b.qty - a.qty; });
+        if (!unused.length) break;
+        sel.push(unused[0].id);
+        c = compute();
+      }
+      // přebytečné řádky bez odběru zmizí
+      var used = c.parts.map(function (x) { return x.loc; });
+      sel = sel.filter(function (id, i) { return i === 0 || used.indexOf(id) >= 0; });
+    };
+    var render = function () {
+      clear(node);
+      if (!list.length) { node.appendChild(h('div', { class: 'muted small', text: 'Není skladem.' })); return; }
+      fill();
+      var c = compute();
+      sel.forEach(function (id, i) {
+        var s = h('select', { 'aria-label': i === 0 ? 'Odkud vzít' : 'Zbytek vzít z ' + i });
+        list.filter(function (l) { return l.id === id || sel.indexOf(l.id) < 0; }).forEach(function (l) { s.appendChild(locOption(l, l.id === id, Core.fmt(l.qty, 3) + ' ' + unitText())); });
+        s.addEventListener('change', function () { sel[i] = s.value; render(); if (api.onChange) api.onChange(); });
+        var part = c.parts.filter(function (x) { return x.loc === id; })[0];
+        if (i > 0) {
+          var prev = sel[i - 1];
+          var pp = c.parts.filter(function (x) { return x.loc === prev; })[0];
+          node.appendChild(h('div', { class: 'banner', style: 'margin:6px 0', text: 'V umístění „' + locName(prev) + '“ je jen ' + Core.fmt(avail(prev), 3) + ' ' + unitText() + (pp ? ', zbytek vezmi z:' : ', vezmi z:') }));
+        }
+        node.appendChild(h('div', { class: 'row locrow' }, h('div', { class: 'grow' }, s), h('div', { class: 'locqty muted', text: part ? '− ' + Core.fmt(part.q, 3) + ' ' + unitText() : '' })));
+      });
+      if (c.rest > EPS && !quietShort) node.appendChild(h('div', { class: 'banner err', text: 'Celkem je skladem o ' + Core.fmt(c.rest, 3) + ' ' + unitText() + ' méně, než je potřeba.' }));
+    };
+    var api = {
+      node: node,
+      onChange: null,
+      setNeed: function (n) { need = Core.round6(Number(n) || 0); render(); },
+      parts: function () { return compute().parts; },
+      short: function () { return compute().rest; }
+    };
+    render();
+    return api;
+  }
+
   function openReceive(it) {
     var unit = unitOf(it);
     var choices = Core.unitsOf(it, unit);
@@ -1230,7 +1405,9 @@
       var err = h('div', {});
       var qtyLabel = h('span', {});
       var priceLabel = h('span', {});
+      var picker = receivePicker(function () { return Core.parseNumber(qty.value); }, function () { return cur; });
       var upd = function () {
+        picker.refresh();
         qtyLabel.textContent = 'Množství (' + cur + ')';
         priceLabel.textContent = isTotal() ? (cur === unit ? 'Cena celé dávky (Kč, s DPH)' : 'Cena celé dodávky (Kč, s DPH)') : 'Cena za 1 ks (Kč, s DPH)';
         var im = cur === 'ks' && unit === 'ks' ? 'numeric' : 'decimal';
@@ -1251,7 +1428,9 @@
         if (q.error) { showErr(err, q.error); return; }
         var mb = Core.makeBatch(unit, q.qty, isTotal() ? '' : price.value, isTotal() ? price.value : '', cur !== unit);
         if (mb.error) { showErr(err, mb.error); return; }
-        var fields = { id: it.id, qty: qty.value, unit: cur, date: date.value || todayStr(), supplier: supplier.value.trim(), note: note.value.trim() };
+        var pk = picker.get();
+        if (pk.error) { showErr(err, pk.error); return; }
+        var fields = { id: it.id, qty: qty.value, parts: pk.parts, unit: cur, date: date.value || todayStr(), supplier: supplier.value.trim(), note: note.value.trim() };
         if (isTotal()) fields.priceTotal = price.value; else fields.price = price.value;
         act(btn, err, 'receive', fields).then(function (r) {
           if (!r) return;
@@ -1273,6 +1452,8 @@
         body.appendChild(seg);
       }
       body.appendChild(h('label', { class: 'f' }, qtyLabel, qty));
+      body.appendChild(h('div', { class: 'muted small', text: 'Umístění' }));
+      body.appendChild(picker.node);
       body.appendChild(h('label', { class: 'f' }, priceLabel, price));
       body.appendChild(info);
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Datum nákupu' }), date));
@@ -1294,12 +1475,14 @@
       var err = h('div', {});
       var seg = h('div', { class: 'row', style: 'margin-bottom:6px' });
       var label = h('span', {});
+      var picker = allocPicker(stockLocs(it), function () { return unit; });
       var upd = function () {
         label.textContent = 'Množství (' + mode + ')';
         var tt = Core.totals(it);
         var avail = 'Skladem: ' + stockText(it) + (it.cat === 'vlna' && tt.g !== null ? ' (= ' + Core.fmt(tt.g, 1) + ' g)' : '');
         var q = Core.toStockQty(it, unit, qty.value, mode);
         info.textContent = avail + (q.qty ? ' · odečte se ' + Core.fmt(q.qty, 3) + ' ' + unit : '');
+        picker.setNeed(q.qty || 0);
         Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) { b.className = 'chip' + (b.getAttribute('data-m') === mode ? ' on' : ''); });
       };
       choices.forEach(function (mm) {
@@ -1310,7 +1493,11 @@
         var q = Core.toStockQty(it, unit, qty.value, mode);
         if (q.error) { showErr(err, q.error); return; }
         if (q.qty - it.stav > EPS) { showErr(err, 'Skladem je jen ' + stockText(it) + '.'); return; }
-        act(btn, err, 'issue', { id: it.id, qty: qty.value, unit: mode }).then(function (r) {
+        if (picker.short() > EPS) { showErr(err, 'Skladem je jen ' + stockText(it) + '.'); return; }
+        var factor = q.qty > 0 ? Core.parseNumber(qty.value) / q.qty : 1;
+        var parts = picker.parts().map(function (x) { return { loc: x.loc, qty: mode === unit ? Core.fmt(x.q, 6) : Core.fmt(Core.round6(x.q * factor), 6) }; });
+        if (!parts.length) { showErr(err, 'Vyber umístění, odkud se materiál vydá.'); return; }
+        act(btn, err, 'issue', { id: it.id, qty: qty.value, parts: parts, unit: mode }).then(function (r) {
           if (!r) return;
           m.close();
           S.flash = { id: it.id, text: r.queued ? 'Výdej čeká na odeslání.' : 'Vydáno ' + Core.fmt(q.qty, 3) + ' ' + unit + '.' };
@@ -1319,28 +1506,103 @@
       } });
       if (choices.length > 1) body.appendChild(seg);
       body.appendChild(h('label', { class: 'f' }, label, qty));
+      body.appendChild(h('div', { class: 'muted small', text: 'Odkud' }));
+      body.appendChild(picker.node);
       body.appendChild(info); body.appendChild(err); body.appendChild(btn);
       upd();
       setTimeout(function () { qty.focus(); }, 50);
     });
   }
 
-  function openSetStock(it) {
-    openModal('Oprava stavu – ' + itemTitle(it), function (body, m) {
-      var cnt = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(it.stav, 3) });
+  function openMove(it) {
+    var unit = unitOf(it);
+    var choices = Core.unitsOf(it, unit);
+    var mode = unit;
+    openModal('Přesunout – ' + itemTitle(it), function (body, m) {
+      var have = stockLocs(it);
+      if (!have.length) { body.appendChild(h('div', { class: 'empty', text: 'Položka není skladem, není co přesouvat.' })); return; }
+      var from = h('select', { 'aria-label': 'Z umístění' });
+      have.forEach(function (x) { from.appendChild(locOption({ id: x.id, name: x.name }, false, Core.fmt(x.qty, 3) + ' ' + unit)); });
+      var to = h('select', { 'aria-label': 'Do umístění' });
+      var qty = h('input', { type: 'text', inputmode: 'decimal', 'aria-label': 'Množství k přesunu' });
       var err = h('div', {});
-      var btn = h('button', { class: 'btn primary block', text: 'Nastavit stav', onclick: function () {
-        var n = Core.parseNumber(cnt.value);
-        if (isNaN(n) || n < 0) { showErr(err, 'Stav musí být číslo od 0.'); return; }
-        act(btn, err, 'setStock', { id: it.id, count: cnt.value }).then(function (r) {
+      var seg = h('div', { class: 'row', style: 'margin-bottom:6px' });
+      var label = h('span', {});
+      var info = h('div', { class: 'muted small' });
+      var availIn = function () { var x = have.filter(function (y) { return y.id === from.value; })[0]; return x ? x.qty : 0; };
+      var upd = function () {
+        label.textContent = 'Množství (' + mode + ')';
+        var a = availIn();
+        var txt = 'V tomto umístění je ' + Core.fmt(a, 3) + ' ' + unit;
+        if (mode !== unit) {
+          var one = Core.toStockQty(it, unit, 1, mode);
+          if (!one.error && one.qty > 0) txt += ' (= ' + Core.fmt(a / one.qty, 1) + ' ' + mode + ')';
+        }
+        var q = Core.toStockQty(it, unit, qty.value, mode);
+        info.textContent = txt + (q.qty && mode !== unit ? ' · přesune se ' + Core.fmt(q.qty, 3) + ' ' + unit : '');
+        Array.prototype.forEach.call(seg.querySelectorAll('button'), function (b) { b.className = 'chip' + (b.getAttribute('data-m') === mode ? ' on' : ''); });
+      };
+      var fillTo = function () {
+        clear(to);
+        locations().filter(function (l) { return l.id !== from.value; }).forEach(function (l) { to.appendChild(locOption(l, false)); });
+        upd();
+      };
+      from.addEventListener('change', fillTo);
+      choices.forEach(function (mm) {
+        seg.appendChild(h('button', { type: 'button', class: 'chip', 'data-m': mm, text: unitLabel(it, unit, mm), onclick: function () { mode = mm; upd(); } }));
+      });
+      qty.addEventListener('input', upd);
+      var btn = h('button', { class: 'btn primary block', text: 'Přesunout', onclick: function () {
+        var q = Core.toStockQty(it, unit, qty.value, mode);
+        if (q.error) { showErr(err, q.error); return; }
+        var avail = have.filter(function (x) { return x.id === from.value; })[0];
+        if (!avail || q.qty - avail.qty > EPS) { showErr(err, 'V umístění „' + locName(from.value) + '“ je jen ' + Core.fmt(avail ? avail.qty : 0, 3) + ' ' + unit + '.'); return; }
+        if (!to.value) { showErr(err, 'Vyber cílové umístění.'); return; }
+        act(btn, err, 'move', { id: it.id, from: from.value, to: to.value, qty: qty.value, unit: mode }).then(function (r) {
           if (!r) return;
           m.close();
-          S.flash = { id: it.id, text: r.queued ? 'Oprava čeká na odeslání.' : 'Stav nastaven na ' + Core.fmt(n, 3) + ' ' + unitOf(it) + '.' };
+          S.flash = { id: it.id, text: r.queued ? 'Přesun čeká na odeslání.' : 'Přesunuto ' + Core.fmt(q.qty, 3) + ' ' + unit + ' do „' + locName(to.value) + '“.' };
           refreshDetail();
         });
       } });
-      body.appendChild(h('p', { class: 'muted small', text: 'Inventura: nastaví přesný stav. Rozdíl se zapíše do historie jako oprava stavu.' }));
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Skutečný stav (' + unitOf(it) + ')' }), cnt));
+      if (choices.length > 1) body.appendChild(seg);
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Z umístění' }), from));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Do umístění' }), to));
+      body.appendChild(h('label', { class: 'f' }, label, qty));
+      body.appendChild(info); body.appendChild(err); body.appendChild(btn);
+      fillTo();
+      setTimeout(function () { qty.focus(); }, 50);
+    });
+  }
+
+  function openSetStock(it) {
+    openModal('Oprava stavu – ' + itemTitle(it), function (body, m) {
+      var have = stockLocs(it);
+      var opts = locations().map(function (l) { return { id: l.id, name: l.name }; });
+      if (have.some(function (x) { return x.id === ''; })) opts.push({ id: '', name: Core.UNSORTED_NAME });
+      var start = have.length === 1 ? have[0].id : mainLoc();
+      var lsel = h('select', { 'aria-label': 'Umístění' });
+      opts.forEach(function (l) { lsel.appendChild(locOption(l, l.id === start)); });
+      var curIn = function (id) { var x = have.filter(function (y) { return y.id === id; })[0]; return x ? x.qty : 0; };
+      var cnt = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(curIn(start), 3), 'aria-label': 'Skutečný stav' });
+      var err = h('div', {});
+      var lab = h('span', {});
+      var upd = function () { lab.textContent = 'Skutečný stav v tomto umístění (' + unitOf(it) + ')'; };
+      lsel.addEventListener('change', function () { cnt.value = Core.fmt(curIn(lsel.value), 3); upd(); });
+      var btn = h('button', { class: 'btn primary block', text: 'Nastavit stav', onclick: function () {
+        var n = Core.parseNumber(cnt.value);
+        if (isNaN(n) || n < 0) { showErr(err, 'Stav musí být číslo od 0.'); return; }
+        act(btn, err, 'setStock', { id: it.id, loc: lsel.value, count: cnt.value }).then(function (r) {
+          if (!r) return;
+          m.close();
+          S.flash = { id: it.id, text: r.queued ? 'Oprava čeká na odeslání.' : 'Stav v umístění „' + locName(lsel.value) + '“ nastaven na ' + Core.fmt(n, 3) + ' ' + unitOf(it) + '.' };
+          refreshDetail();
+        });
+      } });
+      body.appendChild(h('p', { class: 'muted small', text: 'Inventura: nastaví přesný stav v jednom umístění. Rozdíl se zapíše do historie jako oprava stavu.' }));
+      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Umístění' }), lsel));
+      body.appendChild(h('label', { class: 'f' }, lab, cnt));
+      upd();
       body.appendChild(err); body.appendChild(btn);
       setTimeout(function () { cnt.focus(); cnt.select(); }, 50);
     });
@@ -1689,6 +1951,17 @@
       var unitPriceOf = {};
       c0.lines.forEach(function (l) { unitPriceOf[l.item] = l.unitPrice; });
 
+      var pickers = {}, prow = {};
+      var pbox = h('div', { class: 'card' }, h('b', { text: 'Odkud vzít materiál' }));
+      p.lines.forEach(function (l) {
+        var it0 = byId(l.item);
+        if (!it0 || pickers[l.item]) return;
+        var pk = allocPicker(stockLocs(it0), function () { return unitOf(it0); }, true);
+        pickers[l.item] = pk;
+        prow[l.item] = h('div', { class: 'pickrow' }, h('div', { class: 'small', text: lineLabel(l) }), pk.node);
+        pbox.appendChild(prow[l.item]);
+      });
+
       var actualMap = function () { var a = {}; Object.keys(edited).forEach(function (k) { a[k] = edited[k]; }); return a; };
 
       var upd = function () {
@@ -1700,6 +1973,11 @@
         n.needs.forEach(function (x) {
           var inp = inputs[x.item];
           if (inp && edited[x.item] === undefined) inp.value = Core.fmt(x.planned, 3);
+        });
+        Object.keys(pickers).forEach(function (id) {
+          var nd = n.needs.filter(function (x) { return x.item === id; })[0];
+          prow[id].hidden = !nd || nd.need <= EPS;
+          pickers[id].setNeed(nd ? nd.need : 0);
         });
         var mat = 0, known = true;
         n.needs.forEach(function (x) {
@@ -1749,6 +2027,14 @@
         if (n.missing.length) { showErr(err, 'Na skladě nestačí, vyskladnění nejde provést.'); return; }
         var fields = { id: p.id, pieces: pieces.value, price: price.value };
         if (Object.keys(edited).length) fields.actual = actualMap();
+        fields.alloc = {};
+        for (var k = 0; k < n.needs.length; k++) {
+          var nd = n.needs[k];
+          if (nd.need <= EPS) continue;
+          var pk = pickers[nd.item];
+          if (!pk || pk.short() > EPS || !pk.parts().length) { showErr(err, 'Vyber umístění u každého materiálu, odkud se vydá.'); return; }
+          fields.alloc[nd.item] = pk.parts();
+        }
         act(btn, err, 'productIssue', fields).then(function (r) {
           if (!r) return;
           m.close();
@@ -1758,6 +2044,7 @@
       } });
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Počet kusů' }), pieces));
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Prodejní cena za 1 kus (Kč, s DPH) – nepovinné' }), price));
+      body.appendChild(pbox);
       body.appendChild(details);
       body.appendChild(info); body.appendChild(miss); body.appendChild(err); body.appendChild(btn);
       upd();

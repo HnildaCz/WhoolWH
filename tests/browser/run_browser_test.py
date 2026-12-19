@@ -209,7 +209,7 @@ def _(page, **k):
     page.click('button:has-text("− Vydat")')
     lab(page, 'Množství').fill('99')
     page.locator('.modal').last.locator('button.primary:has-text("Vydat")').click()
-    expect(page.locator('.banner.err')).to_contain_text('Skladem je jen')
+    expect(page.locator('.modal').last.locator('.banner.err', has_text='Skladem je jen').first).to_be_visible()
     page.locator('.modal').last.locator('.modal-head button').click()
 
 
@@ -449,6 +449,7 @@ def _(page, **k):
 def _(page, base, **k):
     page.locator('.card.item', has_text='Medvídek').first.click()
     modal(page).locator('button:has-text("− Vyskladnit")').click()
+    expect(modal(page)).to_contain_text('Odkud vzít materiál')
     lab(page, 'Počet kusů').fill('99')
     expect(modal(page).locator('.banner.err')).to_contain_text('Na skladě nestačí')
     modal(page).locator('button.primary:has-text("Vyskladnit")').click()
@@ -538,6 +539,130 @@ def _(page, base, **k):
     expect(page.locator('.manuals .mrow')).to_have_count(0)
     expect(page.locator('.manual-banner')).to_have_count(0)
     assert table(base, 'Návody') == []
+
+
+def loc_stock(base, eid):
+    out = {}
+    for r in table(base, 'Dávky'):
+        if r['ID položky'] == eid and r['Množství zbývá'] > 0:
+            out[r['Umístění']] = out.get(r['Umístění'], 0) + r['Množství zbývá']
+    return out
+
+
+@step('krok D: umístění – příjem do dvou míst, výdej z víc míst, přesun a oprava stavu po místech')
+def _(page, base, **k):
+    modal(page).locator('.modal-head button').first.click()
+    page.locator('nav#nav button[data-screen="sklad"]').click()
+    page.locator('.card.item', has_text='Oči').first.click()
+    eid = [r['ID'] for r in table(base, 'Položky') if r['Kategorie'] == 'oci'][0]
+    s0 = loc_stock(base, eid)
+    # příjem 10 ks: 4 do ložnice, zbytek (6) do hlavního místa
+    modal(page).locator('button:has-text("＋ Naskladnit")').click()
+    lab(page, 'Množství').fill('10')
+    expect(modal(page).locator('select[aria-label="Umístění"]')).to_have_value('U-0001')
+    modal(page).locator('button:has-text("Rozdělit do dalšího místa")').click()
+    modal(page).locator('select[aria-label="Další umístění 1"]').select_option('U-0002')
+    modal(page).locator('input[aria-label="Množství v umístění 1"]').fill('4')
+    expect(modal(page).locator('.locqty').first).to_contain_text('6')
+    lab(page, 'Cena za 1 ks').fill('3')
+    modal(page).locator('button.primary:has-text("Naskladnit")').click()
+    expect(page.locator('.banner', has_text='Naskladněno 10')).to_be_visible()
+    expect(modal(page).locator('td.pre')).to_contain_text('Skříň ložnice: 4')
+    s1 = loc_stock(base, eid)
+    assert s1.get('U-0001', 0) == s0.get('U-0001', 0) + 6 and s1.get('U-0002', 0) == s0.get('U-0002', 0) + 4, (s0, s1)
+    # výdej o 1 víc, než je v hlavním místě: aplikace nabídne zbytek z dalšího místa
+    want = int(s1['U-0001'] + 1)
+    modal(page).locator('button:has-text("− Vydat")').click()
+    up = page.locator('.modal').last
+    up.locator('input[aria-label="Množství"]').fill(str(want))
+    expect(up.locator('.banner', has_text='je jen')).to_be_visible()
+    expect(up.locator('select[aria-label="Zbytek vzít z 1"]')).to_be_visible()
+    up.locator('button.primary:has-text("Vydat")').click()
+    expect(page.locator('.banner', has_text='Vydáno')).to_be_visible()
+    s2 = loc_stock(base, eid)
+    assert s2.get('U-0001', 0) == 0, s2  # hlavní místo se vyprázdnilo, zbytek šel z ložnice
+    assert sum(s2.values()) == sum(s1.values()) - want, (s1, s2, want)
+    left2 = s2['U-0002']
+    # přesun 1 ks z ložnice do hlavního místa
+    modal(page).locator('button:has-text("Přesunout")').click()
+    mv = page.locator('.modal').last
+    mv.locator('select[aria-label="Z umístění"]').select_option('U-0002')
+    mv.locator('select[aria-label="Do umístění"]').select_option('U-0001')
+    mv.locator('input[aria-label="Množství k přesunu"]').fill('1')
+    mv.locator('button.primary:has-text("Přesunout")').click()
+    expect(page.locator('.banner', has_text='Přesunuto')).to_be_visible()
+    s3 = loc_stock(base, eid)
+    assert s3.get('U-0001', 0) == 1 and s3.get('U-0002', 0) == left2 - 1, (s2, s3)
+    # vrácení přesunu tlačítkem v bublině
+    page.locator('.banner', has_text='Přesunuto').locator('button:has-text("Vrátit zpět")').click()
+    page.locator('.modal button.primary:has-text("Vrátit")').last.click()
+    expect(page.locator('.banner', has_text='Poslední operace vrácena')).to_be_visible()
+    s3b = loc_stock(base, eid)
+    assert s3b.get('U-0001', 0) == 0 and s3b.get('U-0002', 0) == left2, (s2, s3b)
+    # přesun v gramech (jen pokud položka nabízí gramy; jinak se rovnou přesune 1 ks)
+    modal(page).locator('button:has-text("Přesunout")').click()
+    mg = page.locator('.modal').last
+    if mg.locator('button.chip', has_text='g').count():
+        mg.locator('button.chip', has_text='g').first.click()
+        mg.locator('select[aria-label="Z umístění"]').select_option('U-0002')
+        mg.locator('select[aria-label="Do umístění"]').select_option('U-0001')
+        mg.locator('input[aria-label="Množství k přesunu"]').fill('10')
+        expect(mg.locator('.muted.small', has_text='přesune se')).to_be_visible()
+        mg.locator('button.primary:has-text("Přesunout")').click()
+        expect(page.locator('.banner', has_text='Přesunuto')).to_be_visible()
+        s3c = loc_stock(base, eid)
+        assert s3c.get('U-0001', 0) > 0 and abs(sum(s3c.values()) - sum(s3b.values())) < 1e-6, (s3b, s3c)
+        page.locator('.banner', has_text='Přesunuto').locator('button:has-text("Vrátit zpět")').click()
+        page.locator('.modal button.primary:has-text("Vrátit")').last.click()
+        expect(page.locator('.banner', has_text='Poslední operace vrácena')).to_be_visible()
+        modal(page).locator('button:has-text("Přesunout")').click()
+    mv = page.locator('.modal').last
+    mv.locator('select[aria-label="Z umístění"]').select_option('U-0002')
+    mv.locator('select[aria-label="Do umístění"]').select_option('U-0001')
+    mv.locator('input[aria-label="Množství k přesunu"]').fill('1')
+    mv.locator('button.primary:has-text("Přesunout")').click()
+    expect(page.locator('.banner', has_text='Přesunuto')).to_be_visible()
+    s3 = loc_stock(base, eid)
+    assert s3.get('U-0001', 0) == 1 and s3.get('U-0002', 0) == left2 - 1, (s2, s3)
+    # oprava stavu jen v jednom umístění
+    modal(page).locator('button:has-text("Oprava stavu")').click()
+    st = page.locator('.modal').last
+    st.locator('select[aria-label="Umístění"]').select_option('U-0002')
+    st.locator('input[aria-label="Skutečný stav"]').fill('7')
+    st.locator('button.primary:has-text("Nastavit stav")').click()
+    expect(page.locator('.banner', has_text='Stav v umístění')).to_be_visible()
+    s4 = loc_stock(base, eid)
+    assert s4.get('U-0001', 0) == 1 and s4['U-0002'] == 7, s4
+    modal(page).locator('.modal-head button').first.click()
+
+
+@step('krok D: umístění – správa seznamu v nastavení, neprázdné místo nejde smazat')
+def _(page, base, **k):
+    page.locator('nav#nav button[data-screen="nastaveni"]').click()
+    card = page.locator('#loccard')
+    expect(card).to_contain_text('Skříň obývák')
+    expect(card.locator('.locset').first).to_contain_text('hlavní umístění')
+    card.locator('button:has-text("＋ Přidat umístění")').click()
+    page.locator('.modal').last.locator('input').fill('Komora')
+    page.locator('.modal').last.locator('button.primary').click()
+    expect(page.locator('#loccard .locset', has_text='Komora')).to_be_visible()
+    assert [r['Název'] for r in table(base, 'Umístění')] == ['Skříň obývák', 'Skříň ložnice', 'Komora']
+    page.locator('#loccard button[aria-label="Posunout nahoru Komora"]').click()
+    expect(page.locator('#loccard .locset').nth(1)).to_contain_text('Komora')
+    page.locator('#loccard button[aria-label="Přejmenovat Komora"]').click()
+    page.locator('.modal').last.locator('input').fill('Police v komoře')
+    page.locator('.modal').last.locator('button.primary').click()
+    expect(page.locator('#loccard .locset', has_text='Police v komoře')).to_be_visible()
+    page.locator('#loccard button[aria-label="Smazat Skříň ložnice"]').click()
+    expect(page.locator('#toasts')).to_contain_text('je zásoba')
+    assert len(table(base, 'Umístění')) == 3
+    expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
+    page.locator('#loccard button[aria-label="Smazat Police v komoře"]').click()
+    page.locator('.modal').last.get_by_role('button', name='Smazat', exact=True).click()
+    expect(page.locator('#loccard .locset', has_text='Police v komoře')).to_have_count(0)
+    assert [r['Název'] for r in table(base, 'Umístění')] == ['Skříň obývák', 'Skříň ložnice']
+    page.locator('nav#nav button[data-screen="produkty"]').click()
+    page.locator('.card.item', has_text='Medvídek').first.click()
 
 
 @step('krok 2: historie produktu a ochrana položky použité v produktu')

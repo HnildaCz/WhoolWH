@@ -698,3 +698,25 @@ test('PDF návody: validace souboru, limit 15 MB, název a velikost česky', () 
   assert.equal(Core.fmtBytes(350000), '342 kB');
   assert.equal(Core.fmtBytes(500), '500 B');
 });
+
+test('umístění: locStock sčítá dávky po místech, neznámé místo = nezatříděno', () => {
+  const locs = [{ id: 'U-1', name: 'A' }, { id: 'U-2', name: 'B' }, { id: 'U-3', name: 'C' }];
+  const batches = [
+    { item: 'P-1', loc: 'U-2', left: 3 }, { item: 'P-1', loc: 'U-1', left: 1.5 }, { item: 'P-1', loc: 'U-2', left: 2 },
+    { item: 'P-1', loc: '', left: 4 }, { item: 'P-1', loc: 'U-X', left: 1 }, { item: 'P-2', loc: 'U-1', left: 9 }, { item: 'P-1', loc: 'U-3', left: 0 }
+  ];
+  assert.deepEqual(Core.locStock(batches, 'P-1', locs), [{ id: 'U-1', name: 'A', qty: 1.5 }, { id: 'U-2', name: 'B', qty: 5 }, { id: '', name: 'Nezatříděno', qty: 5 }]);
+  const all = Core.locStock(batches, 'P-1', locs, true);
+  assert.equal(all.length, 4);
+  assert.deepEqual(Core.locStock([], 'P-1', locs, true).map((x) => x.id), ['U-1', 'U-2', 'U-3'], 'prázdné nezatříděno se nezobrazí');
+});
+
+test('umístění: suggestAlloc bere první místo, kde to stačí, jinak od největší zásoby', () => {
+  const list = [{ id: 'U-1', name: 'A', qty: 2 }, { id: 'U-2', name: 'B', qty: 10 }, { id: 'U-3', name: 'C', qty: 4 }];
+  assert.deepEqual(Core.suggestAlloc(2, list), { parts: [{ loc: 'U-1', q: 2 }], short: 0 }, 'v pořadí první, kde to stačí');
+  assert.deepEqual(Core.suggestAlloc(3, list), { parts: [{ loc: 'U-2', q: 3 }], short: 0 }, 'A nestačí, B ano');
+  assert.deepEqual(Core.suggestAlloc(12, list), { parts: [{ loc: 'U-2', q: 10 }, { loc: 'U-3', q: 2 }], short: 0 });
+  assert.deepEqual(Core.suggestAlloc(20, list), { parts: [{ loc: 'U-2', q: 10 }, { loc: 'U-3', q: 4 }, { loc: 'U-1', q: 2 }], short: 4 });
+  assert.deepEqual(Core.suggestAlloc(0, list), { parts: [], short: 0 });
+  assert.deepEqual(Core.suggestAlloc(1, []), { parts: [], short: 1 });
+});

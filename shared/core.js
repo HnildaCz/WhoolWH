@@ -632,6 +632,50 @@ var Core = (function () {
   }
 
 
+
+  // ---------- umístění ----------
+
+  var UNSORTED_NAME = 'Nezatříděno';
+
+  /**
+   * Zásoba položky po umístěních z dávek: [{ id, name, qty }] – nejdřív umístění v pořadí seznamu (hlavní první), nakonec nezatříděno (id '').
+   * Dávky s neznámým umístěním se počítají do nezatříděno. Bez zásoby se umístění vynechá, pokud není includeEmpty.
+   */
+  function locStock(batches, itemId, locations, includeEmpty) {
+    var known = {}, qty = {};
+    (locations || []).forEach(function (l) { known[l.id] = true; qty[l.id] = 0; });
+    qty[''] = 0;
+    (batches || []).forEach(function (b) {
+      if (itemId && b.item !== itemId) return;
+      var l = known[b.loc] ? b.loc : '';
+      qty[l] = round6(qty[l] + (Number(b.left) || 0));
+    });
+    var out = (locations || []).map(function (l) { return { id: l.id, name: l.name, qty: qty[l.id] }; });
+    out.push({ id: '', name: UNSORTED_NAME, qty: qty[''] });
+    return out.filter(function (x) { return includeEmpty ? (x.id !== '' || x.qty > 0) : x.qty > EPS; });
+  }
+
+  /**
+   * Návrh odkud vzít množství need: první umístění v pořadí, kde to samo stačí; jinak se bere od největší zásoby dál.
+   * list: výstup locStock. Vrací { parts: [{ loc, q }], short } (short > 0 = celkem je zásoby méně).
+   */
+  function suggestAlloc(need, list) {
+    var n = round6(Number(need) || 0);
+    if (n <= 0) return { parts: [], short: 0 };
+    var avail = list.filter(function (x) { return x.qty > EPS; });
+    for (var i = 0; i < avail.length; i++) {
+      if (avail[i].qty + EPS >= n) return { parts: [{ loc: avail[i].id, q: n }], short: 0 };
+    }
+    var sorted = avail.slice().sort(function (a, b) { return b.qty - a.qty; });
+    var parts = [], rest = n;
+    for (var j = 0; j < sorted.length && rest > EPS; j++) {
+      var take = round6(Math.min(sorted[j].qty, rest));
+      parts.push({ loc: sorted[j].id, q: take });
+      rest = round6(rest - take);
+    }
+    return { parts: parts, short: rest > EPS ? rest : 0 };
+  }
+
   // ---------- PDF návody k produktům ----------
 
   var MAX_MANUAL_BYTES = 15 * 1024 * 1024, MAX_PRODUCT_MANUALS = 10, MANUAL_NAME_MAX = 120;
@@ -780,6 +824,7 @@ var Core = (function () {
     fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
     recipeQty: recipeQty, validateProduct: validateProduct, lineStockQty: lineStockQty, productCost: productCost,
     reserveFactor: reserveFactor, RESERVE_CATS: RESERVE_CATS, DEFAULT_RESERVE: DEFAULT_RESERVE, producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
+    locStock: locStock, suggestAlloc: suggestAlloc, UNSORTED_NAME: UNSORTED_NAME,
     fmtBytes: fmtBytes, manualFileName: manualFileName, validateManualFile: validateManualFile, MAX_MANUAL_BYTES: MAX_MANUAL_BYTES, MAX_PRODUCT_MANUALS: MAX_PRODUCT_MANUALS,
     validatePieces: validatePieces, validateSalePrice: validateSalePrice,
     PRODUCT_NAME_MAX: PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX: PRODUCT_NOTE_MAX,

@@ -1410,3 +1410,255 @@ test('návody: starší tabulka bez listu Návody se vytvoří sama, bez nutnost
   assert.deepEqual(st.state.products[0].manuals, []);
   assert.equal(b.call('manualAdd', { id: p.id, name: 'a.pdf', data: PDF_OK }).ok, true);
 });
+
+// ===================== umístění (iterace D) =====================
+
+const byLoc = (b, id) => {
+  const m = {};
+  b.call('state').state.batches.filter((x) => x.item === id).forEach((x) => { m[x.loc] = (m[x.loc] || 0) + x.left; });
+  return m;
+};
+const LOC1 = 'U-0001', LOC2 = 'U-0002';
+
+test('umístění: výchozí seznam, příjem bez rozpisu jde do hlavního místa', () => {
+  const b = fresh();
+  const st = b.call('state').state;
+  assert.deepEqual(st.locations, [{ id: LOC1, name: 'Skříň obývák' }, { id: LOC2, name: 'Skříň ložnice' }]);
+  assert.deepEqual(b.sheet('Umístění').table().map((r) => r['Název']), ['Skříň obývák', 'Skříň ložnice']);
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, qty: '5', price: '40' });
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 5 });
+  assert.equal(b.sheet('Dávky').headers()[9], 'Umístění');
+  assert.match(logRows(b).pop()['Poznámka'], /umístění: Skříň obývák/);
+});
+
+test('umístění: příjem rozdělený do více míst, cena se rozpočítá, jeden záznam, vrácení smaže obě dávky', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  const r = b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '3' }, { loc: LOC2, qty: '7' }], price: '10' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 10);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 3, [LOC2]: 7 });
+  const rows = b.sheet('Dávky').table();
+  assert.deepEqual(rows.map((x) => x['Cena celkem s DPH']), [30, 70]);
+  assert.deepEqual(rows.map((x) => x['Cena za jednotku s DPH']), [10, 10]);
+  assert.match(logRows(b).filter((x) => x['Akce'] === 'naskladnění')[0]['Poznámka'], /Skříň obývák 3, Skříň ložnice 7/);
+  assert.equal(logRows(b).filter((x) => x['Akce'] === 'naskladnění').length, 1, 'jedno naskladnění = jeden záznam');
+  const u = b.call('undo', { id: w.id });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  assert.equal(u.item.stav, 0);
+  assert.equal(b.sheet('Dávky').table().length, 0);
+});
+
+test('umístění: příjem odmítne neplatné, zdvojené a nulové umístění, nic se nezapíše', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  assert.equal(b.call('receive', { id: w.id, qty: '1', loc: 'U-9999' }).ok, false);
+  assert.match(b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '1' }, { loc: LOC1, qty: '2' }] }).error, /dvakrát/);
+  assert.equal(b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '0' }] }).ok, false);
+  assert.equal(b.call('receive', { id: w.id, parts: [{ loc: '', qty: '1' }] }).ok, false, 'do Nezatříděno se přidávat nedá');
+  assert.equal(b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '1,5' }] }).ok, false, 'klubka jen celá');
+  assert.equal(b.sheet('Dávky').table().length, 0);
+  assert.equal(items(b)[0].stav, 0);
+});
+
+test('umístění: nová položka s počátečním množstvím rozdělená do míst', () => {
+  const b = fresh();
+  const r = b.call('itemCreate', { cat: 'vlna', vals: VLNA, initial: { parts: [{ loc: LOC2, qty: '4' }, { loc: LOC1, qty: '6' }], price: '30' } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(byLoc(b, r.item.id), { [LOC1]: 6, [LOC2]: 4 });
+  const bad = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { barva: 'modrá' }), initial: { parts: [{ loc: 'X', qty: '4' }] } });
+  assert.equal(bad.ok, false);
+  assert.equal(items(b).length, 1, 'nic se nezaložilo');
+});
+
+test('umístění: výdej z míst, FIFO uvnitř místa, hlídání zásoby místa', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '2' }], price: '10', date: '2026-01-01' });
+  b.call('receive', { id: w.id, parts: [{ loc: LOC2, qty: '5' }], price: '20', date: '2026-01-02' });
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '4' }], price: '30', date: '2026-01-03' });
+  const tooMuch = b.call('issue', { id: w.id, parts: [{ loc: LOC2, qty: '6' }] });
+  assert.equal(tooMuch.ok, false);
+  assert.match(tooMuch.error, /V umístění „Skříň ložnice“ je jen 5/);
+  const r = b.call('issue', { id: w.id, parts: [{ loc: LOC1, qty: '3' }, { loc: LOC2, qty: '1' }] });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 3, [LOC2]: 4 });
+  const row = logRows(b).pop();
+  assert.equal(row['Změna'], -4);
+  assert.equal(row['Cena celkem'], 2 * 10 + 1 * 30 + 1 * 20, 'FIFO v místě 1: 2×10 + 1×30, v místě 2: 1×20');
+  assert.match(row['Poznámka'], /z: Skříň obývák 3, Skříň ložnice 1/);
+  assert.equal(b.call('undo', { id: w.id }).ok, true);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 6, [LOC2]: 5 });
+  const dup = b.call('issue', { id: w.id, parts: [{ loc: LOC1, qty: '1' }, { loc: LOC1, qty: '1' }] });
+  assert.equal(dup.ok, false);
+  assert.equal(b.call('issue', { id: w.id, qty: '1' }).ok, true, 'bez rozpisu (stará fronta) se vezme FIFO přes všechna místa');
+});
+
+test('umístění: oprava stavu platí pro jedno místo', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '5' }, { loc: LOC2, qty: '5' }], price: '10' });
+  let r = b.call('setStock', { id: w.id, loc: LOC2, count: '8' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 13);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 5, [LOC2]: 8 });
+  r = b.call('setStock', { id: w.id, loc: LOC1, count: '2' });
+  assert.equal(r.item.stav, 10);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 2, [LOC2]: 8 });
+  assert.equal(b.call('setStock', { id: w.id, loc: 'U-9999', count: '1' }).ok, false);
+  assert.equal(b.call('setStock', { id: w.id, loc: '', count: '3' }).ok, false, 'do nezatříděno přidávat nejde');
+});
+
+test('umístění: starší zásoba bez umístění je „Nezatříděno“ a jde přesunout', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, qty: '6', price: '10' });
+  b.run("sheet_(SH.BATCHES).getRange(2, 10).setValue('')");
+  assert.deepEqual(byLoc(b, w.id), { '': 6 });
+  assert.equal(b.call('issue', { id: w.id, parts: [{ loc: '', qty: '1' }] }).ok, true, 'z nezatříděno se vydávat smí');
+  const m = b.call('move', { id: w.id, from: '', to: LOC2, qty: '2' });
+  assert.equal(m.ok, true, JSON.stringify(m));
+  assert.deepEqual(byLoc(b, w.id), { '': 3, [LOC2]: 2 });
+  assert.equal(m.item.stav, 5, 'přesun nemění celkový stav');
+  assert.equal(b.call('move', { id: w.id, from: '', to: '', qty: '1' }).ok, false);
+  assert.equal(b.call('move', { id: w.id, from: '', to: LOC2, qty: '9' }).ok, false);
+});
+
+test('umístění: přesun zachová cenu a datum dávky, celé dávky jen změní místo', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '4' }], price: '10', date: '2026-01-01' });
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '3' }], price: '20', date: '2026-01-02' });
+  const m = b.call('move', { id: w.id, from: LOC1, to: LOC2, qty: '5' });
+  assert.equal(m.ok, true, JSON.stringify(m));
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 2, [LOC2]: 5 });
+  const rows = b.sheet('Dávky').table();
+  assert.equal(rows.length, 3, 'první dávka se přesunula celá, druhá se rozdělila');
+  const moved = rows.filter((x) => x['Umístění'] === LOC2).sort((a, c) => a['Datum'].localeCompare(c['Datum']));
+  assert.deepEqual(moved.map((x) => [x['Datum'], x['Cena za jednotku s DPH'], x['Množství zbývá']]), [['2026-01-01', 10, 4], ['2026-01-02', 20, 1]]);
+  assert.equal(moved[1]['Cena celkem s DPH'], 20);
+  const hist = b.call('history', { id: w.id }).rows[0];
+  assert.equal(hist.action, 'přesun');
+  assert.match(hist.note, /Skříň obývák → Skříň ložnice: 5/);
+  assert.equal(items(b)[0].stav, 7);
+});
+
+test('umístění: správa seznamu – přidání, přejmenování, pořadí (hlavní = první), mazání jen prázdných', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  assert.equal(b.call('locationAdd', { name: 'skříň OBÝVÁK' }).ok, false, 'duplicita bez ohledu na velikost písmen');
+  assert.equal(b.call('locationAdd', { name: '  ' }).ok, false);
+  assert.equal(b.call('locationAdd', { name: 'Nezatříděno' }).ok, false);
+  assert.equal(b.call('locationAdd', { name: 'x'.repeat(41) }).ok, false);
+  const a = b.call('locationAdd', { name: 'Komora' });
+  assert.equal(a.ok, true);
+  assert.equal(a.locations[2].name, 'Komora');
+  assert.equal(b.call('locationRename', { id: LOC2, name: 'Skříň v ložnici' }).locations[1].name, 'Skříň v ložnici');
+  assert.equal(b.call('locationRename', { id: LOC2, name: 'Komora' }).ok, false);
+  assert.equal(b.call('locationRename', { id: LOC1, name: 'Skříň obývák' }).ok, true, 'vlastní název se může zopakovat');
+  const mv = b.call('locationMove', { id: LOC2, dir: 'up' });
+  assert.deepEqual(mv.locations.map((x) => x.id), [LOC2, LOC1, 'U-0003']);
+  b.call('receive', { id: w.id, qty: '1', price: '10' });
+  assert.deepEqual(byLoc(b, w.id), { [LOC2]: 1 }, 'hlavní místo je teď první v seznamu');
+  const del = b.call('locationDelete', { id: LOC2 });
+  assert.equal(del.ok, false);
+  assert.match(del.error, /je zásoba/);
+  assert.equal(b.call('move', { id: w.id, from: LOC2, to: LOC1, qty: '1' }).ok, true);
+  assert.equal(b.call('locationDelete', { id: LOC2 }).ok, true);
+  assert.equal(b.call('locationDelete', { id: 'U-9999' }).ok, false);
+  assert.equal(b.call('locationDelete', { id: 'U-0003' }).ok, true);
+  assert.match(b.call('locationDelete', { id: LOC1 }).error, /je zásoba|aspoň jedno/);
+});
+
+test('umístění: poslední umístění nejde smazat', () => {
+  const b = fresh();
+  assert.equal(b.call('locationDelete', { id: LOC2 }).ok, true);
+  const r = b.call('locationDelete', { id: LOC1 });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /aspoň jedno/);
+});
+
+test('umístění: ručně smazaný řádek umístění ve Sheetu převede zásobu do Nezatříděno', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '2' }, { loc: LOC2, qty: '3' }], price: '10' });
+  b.run("sheet_(SH.LOCATIONS).deleteRow(3)");
+  const st = b.call('state').state;
+  assert.deepEqual(st.locations.map((x) => x.id), [LOC1]);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 2, '': 3 });
+  assert.equal(b.call('issue', { id: w.id, parts: [{ loc: '', qty: '3' }] }).ok, true);
+});
+
+test('umístění: výdej produktu podle rozpisu materiálu po místech, vše nebo nic', () => {
+  const ctx = setupProducts();
+  const { b } = ctx;
+  b.call('move', { id: ctx.eyes.id, from: LOC1, to: LOC2, qty: '8' });
+  const p = mkProduct(ctx);
+  const q = (item, parts) => parts.map(([loc, qq]) => ({ loc, q: qq }));
+  const full = (over) => Object.assign({
+    [ctx.wool.id]: q(0, [[LOC1, 1]]), [ctx.eyes.id]: q(0, [[LOC1, 2]]), [ctx.fill.id]: q(0, [[LOC1, 100]]), [ctx.hook.id]: q(0, [[LOC1, 1]])
+  }, over || {});
+  const stav = () => items(b).reduce((m, i) => Object.assign(m, { [i.id]: i.stav }), {});
+  const before = stav();
+  // oči: v místě 1 je 12, v místě 2 je 8; požadováno 2 → mizí z místa 2
+  const missing = b.call('productIssue', { id: p.id, pieces: '1', alloc: { [ctx.wool.id]: q(0, [[LOC1, 1]]) } });
+  assert.equal(missing.ok, false, 'chybí rozpis ostatních materiálů');
+  const bad = b.call('productIssue', { id: p.id, pieces: '1', alloc: full({ [ctx.eyes.id]: q(0, [[LOC2, 5]]) }) });
+  assert.equal(bad.ok, false, 'součet rozpisu nesedí s potřebou');
+  const none = b.call('productIssue', { id: p.id, pieces: '1', alloc: full({ [ctx.hook.id]: q(0, [[LOC2, 1]]) }) });
+  assert.equal(none.ok, false);
+  assert.match(none.error, /V umístění „Skříň ložnice“ je jen 0/);
+  assert.deepEqual(stav(), before, 'po chybě se nic neodečetlo');
+  assert.equal(b.sheet('Výdeje produktů').table().length, 0);
+  const ok = b.call('productIssue', { id: p.id, pieces: '1', alloc: full({ [ctx.eyes.id]: q(0, [[LOC2, 2]]) }) });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(byLoc(b, ctx.eyes.id), { [LOC1]: 12, [LOC2]: 6 });
+  assert.equal(stav()[ctx.eyes.id], 18);
+  const withSplit = b.call('productIssue', { id: p.id, pieces: '1', alloc: full({ [ctx.eyes.id]: q(0, [[LOC2, 1], [LOC1, 1]]) }) });
+  assert.equal(withSplit.ok, true, JSON.stringify(withSplit));
+  assert.deepEqual(byLoc(b, ctx.eyes.id), { [LOC1]: 11, [LOC2]: 5 });
+  assert.equal(b.call('productUndo', { id: p.id }).ok, true);
+  assert.deepEqual(byLoc(b, ctx.eyes.id), { [LOC1]: 12, [LOC2]: 5 + 1 });
+});
+
+test('přesun: vrácení zpět – rozdělená i celá dávka, cena a datum zůstanou', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '4' }], price: '10', date: '2026-01-01' });
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '3' }], price: '20', date: '2026-01-02' });
+  const before = JSON.stringify(b.sheet('Dávky').table());
+  assert.equal(b.call('move', { id: w.id, from: LOC1, to: LOC2, qty: '5' }).ok, true);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 2, [LOC2]: 5 });
+  const u = b.call('undo', { id: w.id });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 7 });
+  assert.equal(JSON.stringify(b.sheet('Dávky').table()), before, 'dávky jsou přesně jako před přesunem');
+  assert.equal(items(b)[0].stav, 7);
+  const hist = b.call('history', { id: w.id }).rows;
+  assert.ok(hist.some((x) => x.action === 'přesun (vráceno)'));
+  assert.equal(b.call('undo', { id: w.id }).ok, true, 'další vrácení vrací naskladnění před přesunem');
+});
+
+test('přesun: vrácení nejde, když se přesunutá zásoba mezitím použila', () => {
+  const b = fresh();
+  const w = mkVlna(b).item;
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '4' }], price: '10' });
+  b.call('move', { id: w.id, from: LOC1, to: LOC2, qty: '2' });
+  b.run("sheet_(SH.BATCHES).getRange(3, 5).setValue(1)"); // simulace použití přesunuté dávky
+  const u = b.call('undo', { id: w.id });
+  assert.equal(u.ok, false);
+  assert.match(u.error, /použita|neexistuje/);
+});
+
+test('přesun: množství jde zadat v gramech', () => {
+  const b = fresh();
+  const w = mkVlna(b).item; // 50 g / klubko
+  b.call('receive', { id: w.id, parts: [{ loc: LOC1, qty: '3' }], price: '10' });
+  const m = b.call('move', { id: w.id, from: LOC1, to: LOC2, qty: '20', unit: 'g' });
+  assert.equal(m.ok, true, JSON.stringify(m));
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 2.6, [LOC2]: 0.4 });
+  assert.equal(items(b)[0].stav, 3);
+  assert.equal(b.call('undo', { id: w.id }).ok, true);
+  assert.deepEqual(byLoc(b, w.id), { [LOC1]: 3 });
+});
