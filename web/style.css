@@ -150,3 +150,9 @@ a.btn { text-decoration: none; display: inline-block; text-align: center; }
 td.pre { white-space: pre-line; }
 .pickrow { padding: 6px 0; border-top: 1px solid var(--line); }
 .pickrow:first-of-type { border-top: 0; }
+
+/* výběr s vyhledáváním */
+.selpick { margin-top: 8px; max-height: 58vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.selrow { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: #fff; padding: 13px 14px; font: inherit; font-size: 16px; cursor: pointer; }
+.selrow:last-child { border-bottom: 0; }
+.selrow.on { background: #efe9fb; font-weight: 600; }

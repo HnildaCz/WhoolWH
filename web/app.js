@@ -304,6 +304,65 @@
     if (e.key === 'Escape' && modalStack.length) modalStack[modalStack.length - 1].close();
   });
 
+  // ---------- výběr s vyhledáváním ----------
+  // Každý <select> s víc než SELECT_SEARCH_MIN volbami se místo nativního seznamu otevře v okně s hledáním nahoře.
+  var SELECT_SEARCH_MIN = 8;
+
+  function selectTitle(sel) {
+    var lab = sel.closest ? sel.closest('label') : null;
+    var sp = lab ? lab.querySelector('span') : null;
+    var t = sp ? sp.textContent.replace(/\s*\*\s*$/, '').trim() : '';
+    return t || sel.getAttribute('aria-label') || 'Vyber hodnotu';
+  }
+
+  function openSelectSearch(sel) {
+    var opts = Array.prototype.filter.call(sel.options, function (o) { return !o.disabled; });
+    openModal(selectTitle(sel), function (body) {
+      var q = h('input', { type: 'search', placeholder: '🔍 Hledat', 'aria-label': 'Hledat ve výběru', autocomplete: 'off' });
+      var list = h('div', { class: 'selpick' });
+      var m = modalStack[modalStack.length - 1];
+      var draw = function () {
+        clear(list);
+        var t = Core.fold(q.value);
+        var matched = 0;
+        opts.forEach(function (o) {
+          var special = o.value === '' || o.value === '__new__';
+          if (t && !special && Core.fold(o.text).indexOf(t) < 0) return;
+          if (t && o.value === '') return;
+          if (!special) matched++;
+          list.appendChild(h('button', {
+            type: 'button', class: 'selrow' + (o.value === sel.value ? ' on' : ''), text: o.text, 'data-value': o.value,
+            onclick: function () {
+              m.close();
+              sel.value = o.value;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }));
+        });
+        if (t && !matched) list.insertBefore(h('div', { class: 'empty', text: 'Nic nenalezeno.' }), list.firstChild);
+      };
+      q.addEventListener('input', draw);
+      body.appendChild(q);
+      body.appendChild(list);
+      draw();
+      setTimeout(function () { q.focus(); }, 150);
+    });
+  }
+
+  function searchableSelect(e) {
+    var t = e.target;
+    if (!t || t.tagName !== 'SELECT' || t.multiple || t.disabled || t.hasAttribute('data-native')) return false;
+    if (t.options.length <= SELECT_SEARCH_MIN) return false;
+    e.preventDefault();
+    t.blur();
+    openSelectSearch(t);
+    return true;
+  }
+  document.addEventListener('mousedown', searchableSelect, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') searchableSelect(e);
+  }, true);
+
   // dialog s volbou; vrací Promise s hodnotou zvolené možnosti (null = zrušeno)
   function choose(title, text, options) {
     return new Promise(function (resolve) {
@@ -1739,7 +1798,9 @@
           h('div', { class: 'title', text: p.name }),
           manualBadge(p) || h('span', {}),
           h('div', { class: 'sub', text: 'Náklady ' + money(c.total) + (c.complete ? '' : ' (neúplné)') })),
-        h('div', { class: 'qty' }, h('b', { text: String(can) }), h('div', { class: 'sub', text: 'lze vyrobit' }))));
+        p.lines.length
+          ? h('div', { class: 'qty' }, h('b', { text: String(can) }), h('div', { class: 'sub', text: 'lze vyrobit' }))
+          : h('div', { class: 'qty' }, h('div', { class: 'sub', text: 'bez materiálu' }))));
     });
   }
 
@@ -1801,15 +1862,19 @@
     body.appendChild(h('h3', { text: 'Složení a náklady' }));
     body.appendChild(ct.node);
     if (!ct.cost.complete) body.appendChild(h('div', { class: 'banner err', text: 'Některé položky nemají cenu, součet je neúplný.' }));
-    var can = Core.producible(p, itemsMap(), unitsMap(), reservePct());
-    body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' + (reservePct() > 0 ? ' (u vlny a výplně počítáno s rezervou ' + Core.fmt(reservePct(), 2) + ' %)' : '') }));
+    if (p.lines.length) {
+      var can = Core.producible(p, itemsMap(), unitsMap(), reservePct());
+      body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' + (reservePct() > 0 ? ' (u vlny a výplně počítáno s rezervou ' + Core.fmt(reservePct(), 2) + ' %)' : '') }));
+    } else {
+      body.appendChild(h('p', { class: 'muted', text: 'Produkt nemá žádný materiál (slouží jen jako úložiště návodu), proto se nevyskladňuje.' }));
+    }
     body.appendChild(msec);
-    body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
+    if (p.lines.length) body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
       h('button', { class: 'btn primary grow', text: '− Vyskladnit', onclick: function () { openProductIssue(p); } })));
     body.appendChild(h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { class: 'btn small', text: '✎ Upravit', onclick: function () { openProductEditor(p); } }),
       h('button', { class: 'btn small', text: 'Klonovat', onclick: function () { openProductEditor(p, true); } }),
-      h('button', { class: 'btn small', text: 'Vrátit poslední výdej', onclick: function () { undoProductIssue(p); } }),
+      p.lines.length ? h('button', { class: 'btn small', text: 'Vrátit poslední výdej', onclick: function () { undoProductIssue(p); } }) : null,
       h('button', { class: 'btn small', text: 'Historie', onclick: function () { openProductHistory(p); } }),
       h('button', { class: 'btn small danger', text: 'Smazat', onclick: function () { askDeleteProduct(p); } })));
   }
@@ -2044,8 +2109,7 @@
       } });
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Počet kusů' }), pieces));
       body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Prodejní cena za 1 kus (Kč, s DPH) – nepovinné' }), price));
-      body.appendChild(pbox);
-      body.appendChild(details);
+      if (p.lines.length) { body.appendChild(pbox); body.appendChild(details); }
       body.appendChild(info); body.appendChild(miss); body.appendChild(err); body.appendChild(btn);
       upd();
       setTimeout(function () { pieces.focus(); pieces.select(); }, 50);
@@ -2126,7 +2190,7 @@
 
       function drawLines() {
         clear(linesBox);
-        if (!lines.length) linesBox.appendChild(h('div', { class: 'muted small', text: 'Zatím žádné položky.' }));
+        if (!lines.length) linesBox.appendChild(h('div', { class: 'muted small', text: 'Zatím žádné položky (materiál je nepovinný, produkt může obsahovat jen návod).' }));
         lines.forEach(function (l, i) {
           var it = byId(l.item);
           var q = h('input', { type: 'text', inputmode: 'decimal', value: l.qty, 'aria-label': 'Množství' });

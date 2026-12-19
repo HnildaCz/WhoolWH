@@ -64,6 +64,10 @@ def lab(page, text):
     return m.locator('label.f', has_text=text).locator('input, select').first
 
 
+def card_p(page, text):
+    return page.locator('.card.item', has_text=text).first
+
+
 def card(page, text):
     return page.locator('.card.item', has_text=text).first
 
@@ -741,6 +745,40 @@ def _(page, base, **k):
     last = batches[-1]
     assert last['Množství původně'] == 2.5 and last['Cena za jednotku s DPH'] == 40 and 'zadáno v g: 125' in last['Poznámka'], last
     page.keyboard.press('Escape')
+
+
+@step('výběr s vyhledáváním: dlouhý seznam hodnot jde filtrovat a vybrat')
+def _(page, **k):
+    page.click('nav button[data-screen=sklad]')
+    page.click('button.fab')
+    lab(page, 'Kategorie').select_option('vlna')
+    lab(page, 'Barva').click()
+    pick = page.locator('.modal').last
+    expect(pick.locator('input[aria-label="Hledat ve výběru"]')).to_be_visible()
+    expect(pick.locator('.selrow').first).to_be_visible()
+    n_all = pick.locator('.selrow').count()
+    assert n_all > 8, n_all
+    pick.locator('input[aria-label="Hledat ve výběru"]').fill('cer')   # bez diakritiky: černá, červená
+    expect(pick.locator('.selrow:not([data-value=""]):not([data-value="__new__"])')).to_have_count(2)
+    pick.locator('input[aria-label="Hledat ve výběru"]').fill('zzzz')
+    expect(pick.locator('.empty')).to_contain_text('Nic nenalezeno')
+    pick.locator('input[aria-label="Hledat ve výběru"]').fill('cerv')
+    pick.locator('.selrow[data-value="červená"]').click()
+    expect(page.locator('.modal [aria-label="Hledat ve výběru"]')).to_have_count(0)
+    expect(lab(page, 'Barva')).to_have_value('červená')
+    modal(page).locator('.modal-head button').click()
+
+
+@step('produkt bez materiálu (jen návod) jde uložit a nevyskladňuje se')
+def _(page, **k):
+    page.click('nav button[data-screen=produkty]')
+    page.click('button.fab')
+    lab(page, 'Název').fill('Jen návod')
+    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    expect(modal(page)).to_contain_text('nemá žádný materiál')
+    expect(modal(page).locator('button:has-text("Vyskladnit")')).to_have_count(0)
+    modal(page).locator('.modal-head button').click()
+    expect(card_p(page, 'Jen návod')).to_contain_text('bez materiálu')
 
 
 @step('po vypršení přihlášení (server +8 dní) apka vyžádá nové přihlášení')

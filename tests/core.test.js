@@ -416,7 +416,8 @@ test('validateProduct: povinné údaje a normalizace', () => {
   assert.deepEqual(ok.product.lines[0], { item: 'P-0001', qty: 30, unit: 'm' });
 
   const bad = Core.validateProduct({ name: '', hours: 'abc', rate: '-1', lines: [] }, ITEMS, UNITS);
-  assert.ok(bad.errors.length >= 4);
+  assert.ok(bad.errors.length >= 3);
+  assert.ok(!bad.errors.some((e) => /složení/.test(e)), 'složení (materiál) je nepovinné');
 
   const dup = Core.validateProduct({ name: 'a', lines: [{ item: 'P-0002', qty: 1 }, { item: 'P-0002', qty: 2 }] }, ITEMS, UNITS);
   assert.ok(dup.errors.some((e) => /dvakrát/.test(e)));
@@ -719,4 +720,11 @@ test('umístění: suggestAlloc bere první místo, kde to stačí, jinak od nej
   assert.deepEqual(Core.suggestAlloc(20, list), { parts: [{ loc: 'U-2', q: 10 }, { loc: 'U-3', q: 4 }, { loc: 'U-1', q: 2 }], short: 4 });
   assert.deepEqual(Core.suggestAlloc(0, list), { parts: [], short: 0 });
   assert.deepEqual(Core.suggestAlloc(1, []), { parts: [], short: 1 });
+});
+
+test('produkt bez materiálu (jen návod): platný, a dva takové nejsou duplicity', () => {
+  const v = Core.validateProduct({ name: 'Jen návod', lines: [] }, ITEMS, UNITS);
+  assert.deepEqual(v.errors, []);
+  assert.deepEqual(v.product.lines, []);
+  assert.equal(Core.findProductDuplicate([{ id: 'PR-0001', name: 'A', lines: [] }], ITEMS, UNITS, { name: 'B', lines: [] }, null), null);
 });

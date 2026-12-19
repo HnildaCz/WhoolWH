@@ -1414,6 +1414,7 @@ function itemsOut_(ids) {
 function productIssue_(req) {
   const p = findProduct_(req.id);
   if (!p) throw new Error('Produkt neexistuje.');
+  if (!p.lines.length) throw new Error('Produkt bez materiálu (jen návod) se nevyskladňuje.');
   const pc = Core.validatePieces(req.pieces);
   if (pc.error) throw new Error(pc.error);
   const sp = Core.validateSalePrice(req.price);

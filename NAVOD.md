@@ -82,3 +82,9 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - **Oprava stavu** se dělá pro jedno vybrané umístění. **Přesunout** přesune množství mezi místy včetně ceny a data dávek. Detail položky ukazuje celkem i rozpis po umístěních, historie nese poznámku, odkud a kam. Množství jde zadat v libovolné jednotce položky (u vlny i v gramech). Přesun jde vrátit tlačítkem „Vrátit zpět" nebo „Vrátit poslední operaci", pokud se přesunutá zásoba mezitím nepoužila.
 - Starší nedoručené požadavky z fronty v telefonu (bez umístění) se zpracují automaticky: příjem do hlavního místa, výdej podle FIFO přes všechna místa.
 - Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení. List `Umístění` a sloupec `Umístění` v listu `Dávky` se vytvoří sám při prvním použití (nebo spuštěním `setup`). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.
+
+## Aktualizace: produkt jen s návodem a hledání ve výběrech
+
+- **Produkt bez materiálu:** složení je nepovinné, takže jde uložit i produkt jen s návodem (PDF). Takový produkt má v seznamu „bez materiálu", tlačítko Vyskladnit se u něj nezobrazuje a server vyskladnění odmítne. Takových produktů může být víc. Po přidání materiálu se vyskladňovat dá.
+- **Hledání ve výběrech:** každý výběr s víc než 8 hodnotami (například Barva, Značka) se otevře v okně s políčkem Hledat nahoře. Hledá se bez ohledu na diakritiku a velikost písmen. Možnost „＋ Nová hodnota…" zůstává vždy v seznamu.
+- Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři (cache v11).

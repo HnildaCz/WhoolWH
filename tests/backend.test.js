@@ -836,7 +836,7 @@ test('produkt: kontroly vstupu a duplicity', () => {
   const noName = ctx.b.call('productCreate', { name: '', lines: [{ item: ctx.eyes.id, qty: '1' }] });
   assert.equal(noName.ok, false);
   const noLines = ctx.b.call('productCreate', { name: 'x', lines: [] });
-  assert.equal(noLines.ok, false);
+  assert.equal(noLines.ok, true, 'materiál je nepovinný');
   const ghost = ctx.b.call('productCreate', { name: 'x', lines: [{ item: 'P-9999', qty: '1' }] });
   assert.equal(ghost.ok, false);
   const dupLine = ctx.b.call('productCreate', { name: 'x', lines: [{ item: ctx.eyes.id, qty: '1' }, { item: ctx.eyes.id, qty: '2' }] });
@@ -852,7 +852,7 @@ test('produkt: kontroly vstupu a duplicity', () => {
   // jiné množství je v pořádku, i se stejným názvem
   const ok = ctx.b.call('productCreate', { name: 'Medvídek', lines: [{ item: ctx.eyes.id, qty: '3' }] });
   assert.equal(ok.ok, true);
-  assert.equal(ctx.b.sheet('Produkty').table().length, 2);
+  assert.equal(ctx.b.sheet('Produkty').table().length, 3, 'původní, produkt bez materiálu a Medvídek s jiným množstvím');
 });
 
 test('úprava produktu: verze se zapisují, složení se nahradí, duplicita jiného produktu se odmítne', () => {
@@ -1661,4 +1661,21 @@ test('přesun: množství jde zadat v gramech', () => {
   assert.equal(items(b)[0].stav, 3);
   assert.equal(b.call('undo', { id: w.id }).ok, true);
   assert.deepEqual(byLoc(b, w.id), { [LOC1]: 3 });
+});
+
+test('produkt bez materiálu: jde založit víc a přidat návod, ale nevyskladňuje se', () => {
+  const ctx = setupProducts();
+  const a = ctx.b.call('productCreate', { name: 'Jen návod A', lines: [] });
+  const b2 = ctx.b.call('productCreate', { name: 'Jen návod B' });
+  assert.equal(a.ok, true, JSON.stringify(a));
+  assert.equal(b2.ok, true, JSON.stringify(b2), 'druhý produkt bez materiálu nesmí být duplicita');
+  assert.deepEqual(a.product.lines, []);
+  const m = ctx.b.call('manualAdd', { id: a.product.id, name: 'navod.pdf', data: PDF_OK });
+  assert.equal(m.ok, true, JSON.stringify(m));
+  const r = ctx.b.call('productIssue', { id: a.product.id, pieces: '2', price: '300' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /nevyskladňuje/);
+  const upd = ctx.b.call('productUpdate', { id: a.product.id, name: 'Jen návod A', lines: [{ item: ctx.eyes.id, qty: '1' }] });
+  assert.equal(upd.ok, true, JSON.stringify(upd));
+  assert.equal(ctx.b.call('productIssue', { id: a.product.id, pieces: '1' }).ok, true, 'po přidání materiálu už jde vyskladnit');
 });

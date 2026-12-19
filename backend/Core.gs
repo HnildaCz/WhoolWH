@@ -461,7 +461,6 @@ var Core = (function () {
     }
     var lines = [], seen = {};
     var raws = Array.isArray(r.lines) ? r.lines : [];
-    if (!raws.length) errors.push('Přidej do složení alespoň jednu položku.');
     if (raws.length > PRODUCT_MAX_LINES) errors.push('Složení je příliš dlouhé (max. ' + PRODUCT_MAX_LINES + ' řádků).');
     raws.slice(0, PRODUCT_MAX_LINES).forEach(function (l, i) {
       var id = str(l && l.item);
@@ -624,6 +623,7 @@ var Core = (function () {
 
   function findProductDuplicate(products, itemsById, units, product, excludeId) {
     var key = productKey(product, itemsById, units);
+    if (key === '') return null;   // produkt bez materiálu (jen návod) se s jiným nepovažuje za duplicitní
     for (var i = 0; i < products.length; i++) {
       if (excludeId && products[i].id === excludeId) continue;
       if (productKey(products[i], itemsById, units) === key) return products[i];
