@@ -16,7 +16,8 @@ const SH = {
   PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů'
 };
 const FIXED_KEYS = ['id', 'cat', 'ean', 'stav', 'min', 'foto', 'g', 'm', 'created', 'updated'];
-const CAT_HEADERS = ['Klíč', 'Název', 'Jednotka', 'Pořadí', 'Aktivní'];
+const CAT_HEADERS = ['Klíč', 'Název', 'Jednotka', 'Pořadí', 'Aktivní', 'Další jednotky'];
+const ALTS_HEADER = 'Další jednotky';
 const FIELD_HEADERS = ['Kategorie', 'Klíč', 'Název', 'Typ', 'Seznam', 'Jednotka', 'Povinné', 'Výchozí', 'Pořadí', 'Viditelné'];
 const LIST_HEADERS = ['Seznam', 'Hodnota', 'Pořadí'];
 const BATCH_HEADERS = ['ID dávky', 'ID položky', 'Datum', 'Množství původně', 'Množství zbývá', 'Cena za jednotku s DPH', 'Cena celkem s DPH', 'Dodavatel', 'Poznámka'];
@@ -49,7 +50,8 @@ function setup() {
   PropertiesService.getScriptProperties().setProperty(PROP_SS, ss.getId());
   resetCaches_();
 
-  makeSheet_(SH.CATS, CAT_HEADERS, Core.DEFAULT_CATEGORIES.map(function (c, i) { return [c.key, c.name, c.unit, i + 1, 'ano']; }), [1, 2, 3, 5]);
+  makeSheet_(SH.CATS, CAT_HEADERS, Core.DEFAULT_CATEGORIES.map(function (c, i) { return [c.key, c.name, c.unit, i + 1, 'ano', Core.stringifyAlts(Core.DEFAULT_ALTS[c.key] || [])]; }), [1, 2, 3, 5, 6]);
+  ensureAltsColumn_();
   makeSheet_(SH.FIELDS, FIELD_HEADERS, Core.DEFAULT_FIELDS.map(function (x, i) {
     return [x.cat, x.key, x.name, x.type, x.list, x.unit, x.required ? 'ano' : 'ne', x.def, i + 1, 'ano'];
   }), [1, 2, 3, 4, 5, 6, 7, 8, 10]);
@@ -85,6 +87,24 @@ function setup() {
   });
   getFolder_();
   Logger.log('Hotovo. Pokud jsi kód jen aktualizoval, nasaď novou verzi webové aplikace (viz NAVOD.md).');
+}
+
+// starší list Kategorie nemá sloupec „Další jednotky“: přidá ho a vlně dá původní jednotky (g, m)
+function ensureAltsColumn_() {
+  const sh = sheet_(SH.CATS);
+  if (str_(sh.getRange(1, 6).getValue()) === ALTS_HEADER) return false;
+  sh.getRange(1, 6).setValue(ALTS_HEADER).setFontWeight('bold');
+  sh.getRange(1, 6, sh.getMaxRows(), 1).setNumberFormat('@');
+  const last = sh.getLastRow();
+  if (last >= 2) {
+    const keys = sh.getRange(2, 1, last - 1, 1).getValues();
+    keys.forEach(function (k, i) {
+      const def = Core.DEFAULT_ALTS[str_(k[0])];
+      if (def) sh.getRange(i + 2, 6).setValue(Core.stringifyAlts(def));
+    });
+  }
+  _cfg = null;
+  return true;
 }
 
 function makeSheet_(name, headers, rows, textCols) {
@@ -162,6 +182,7 @@ function dispatch_(req) {
     case 'undo': return undo_(req);
     case 'categoryNew': return categoryNew_(req);
     case 'categoryDelete': return categoryDelete_(req);
+    case 'categoryAltsSet': return categoryAltsSet_(req);
     case 'fieldNew': return fieldNew_(req);
     case 'fieldEdit': return fieldEdit_(req);
     case 'listAdd': return listAdd_(req);
@@ -318,8 +339,12 @@ function readFields_() { return cfg_().fields; }
 function readLists_() { return cfg_().lists; }
 
 function readCategoriesRaw_() {
-  return readRows_(SH.CATS, 5).map(function (r, i) {
-    return { row: i + 2, key: str_(r[0]), name: str_(r[1]), unit: Core.normalizeUnit(str_(r[2])) || 'ks', order: Number(r[3]) || 0, active: str_(r[4]) === '' || isYes_(r[4]) };
+  const hasAlts = str_(sheet_(SH.CATS).getRange(1, 6).getValue()) === ALTS_HEADER;
+  return readRows_(SH.CATS, 6).map(function (r, i) {
+    const key = str_(r[0]);
+    // bez sloupce „Další jednotky“ (starý list před spuštěním setup) platí výchozí jednotky vlny
+    const alts = hasAlts ? Core.parseAlts(str_(r[5])) : (Core.DEFAULT_ALTS[key] || []);
+    return { row: i + 2, key: key, name: str_(r[1]), unit: Core.normalizeUnit(str_(r[2])) || 'ks', order: Number(r[3]) || 0, active: str_(r[4]) === '' || isYes_(r[4]), alts: alts };
   }).filter(function (c) { return c.key !== '' && c.active; }).sort(function (a, b) { return a.order - b.order; });
 }
 
@@ -443,6 +468,11 @@ function fillFormulas_() {
 
 // ---------- položky ----------
 
+function altsForCat_(catKey) {
+  const c = readCategories_().filter(function (x) { return x.key === catKey; })[0];
+  return c ? c.alts : [];
+}
+
 function rowToItem_(r, row, c, fields) {
   const vals = {};
   const catFields = fields.filter(function (x) { return x.cat === str_(r[c.fixed.cat]); }); // jen pole své kategorie (i skrytá)
@@ -458,6 +488,7 @@ function rowToItem_(r, row, c, fields) {
     stav: Number(r[c.fixed.stav]) || 0, min: r[c.fixed.min] === '' ? '' : (isNaN(Number(r[c.fixed.min])) ? '' : Number(r[c.fixed.min])),
     foto: str_(r[c.fixed.foto]), vals: vals, created: str_(r[c.fixed.created]), updated: str_(r[c.fixed.updated])
   };
+  it.alts = altsForCat_(it.cat);
   return it;
 }
 
@@ -484,7 +515,7 @@ function findItem_(id) {
 function publicItem_(it) {
   const t = Core.totals(it);
   const lp = lastPrices_()[it.id];
-  return { id: it.id, cat: it.cat, ean: it.ean, stav: it.stav, min: it.min, foto: it.foto, vals: it.vals, created: it.created, updated: it.updated, g: t.g, m: t.m, lastPrice: lp === undefined ? '' : lp };
+  return { id: it.id, cat: it.cat, ean: it.ean, stav: it.stav, min: it.min, foto: it.foto, vals: it.vals, created: it.created, updated: it.updated, alts: it.alts || [], g: t.g, m: t.m, lastPrice: lp === undefined ? '' : lp };
 }
 
 // zapíše položku do řádku (zachová sloupce, které apka nezná)
@@ -626,7 +657,7 @@ function history_(req) {
 function getState_() {
   const fields = readFields_();
   return {
-    categories: readCategories_().map(function (c) { return { key: c.key, name: c.name, unit: c.unit }; }),
+    categories: readCategories_().map(function (c) { return { key: c.key, name: c.name, unit: c.unit, alts: c.alts }; }),
     fields: fields.map(function (x) { return { cat: x.cat, key: x.key, name: x.name, type: x.type, list: x.list, unit: x.unit, required: x.required, def: x.def, order: x.order, visible: x.visible }; }),
     lists: readLists_(),
     items: readItems_().map(publicItem_),
@@ -668,11 +699,13 @@ function itemCreate_(req) {
   // počáteční naskladnění se ověří předem, aby se nic nezapsalo napůl
   let init = null;
   if (req.initial && Core.str(req.initial.qty) !== '') {
-    const q = Core.toStockQty({ cat: cat.key, vals: prep.vals }, cat.unit, req.initial.qty, cat.unit);
+    const probe = { cat: cat.key, vals: prep.vals, alts: cat.alts };
+    const iu = Core.str(req.initial.unit) || cat.unit;
+    const q = Core.toStockQty(probe, cat.unit, req.initial.qty, iu);
     if (q.error) throw new Error(q.error);
-    const mb = Core.makeBatch(cat.unit, q.qty, req.initial.price, req.initial.priceTotal);
+    const mb = Core.makeBatch(cat.unit, q.qty, req.initial.price, req.initial.priceTotal, iu !== cat.unit);
     if (mb.error) throw new Error(mb.error);
-    init = { mb: mb, date: dateArg_(req.initial.date), supplier: textArg_(req.initial.supplier, 100, 'Dodavatel'), note: textArg_(req.initial.note, 200, 'Poznámka') };
+    init = { mb: mb, date: dateArg_(req.initial.date), supplier: textArg_(req.initial.supplier, 100, 'Dodavatel'), note: addedInNote_(textArg_(req.initial.note, 200, 'Poznámka'), cat.unit, iu, req.initial.qty) };
   }
   const all = readItems_();
   const id = allocId_('P', all.map(function (x) { return x.id; }));
@@ -740,15 +773,23 @@ function applyReceive_(it, cat, mb, date, supplier, note) {
   return log_(it, 'naskladnění', mb.qty, it.stav, cat.unit, mb.unitPrice, mb.total, { batch: batchId }, note || supplier ? [supplier, note].filter(Boolean).join(' · ') : '');
 }
 
+// poznámka k dávce, když se přijímá v jiné jednotce než hlavní („zadáno v g: 90“)
+function addedInNote_(note, mainUnit, unit, qty) {
+  if (!unit || unit === mainUnit) return note;
+  const t = 'zadáno v ' + unit + ': ' + Core.fmt(Core.parseNumber(qty), 3);
+  return note ? note + ' · ' + t : t;
+}
+
 function receive_(req) {
   const it = findItem_(req.id);
   if (!it) throw new Error('Položka neexistuje.');
   const cat = categoryOrFail_(it.cat);
-  const q = Core.toStockQty(it, cat.unit, req.qty, cat.unit);
+  const ru = Core.str(req.unit) || cat.unit;
+  const q = Core.toStockQty(it, cat.unit, req.qty, ru);
   if (q.error) throw new Error(q.error);
-  const mb = Core.makeBatch(cat.unit, q.qty, req.price, req.priceTotal);
+  const mb = Core.makeBatch(cat.unit, q.qty, req.price, req.priceTotal, ru !== cat.unit);
   if (mb.error) throw new Error(mb.error);
-  applyReceive_(it, cat, mb, dateArg_(req.date), textArg_(req.supplier, 100, 'Dodavatel'), textArg_(req.note, 200, 'Poznámka'));
+  applyReceive_(it, cat, mb, dateArg_(req.date), textArg_(req.supplier, 100, 'Dodavatel'), addedInNote_(textArg_(req.note, 200, 'Poznámka'), cat.unit, ru, req.qty));
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
@@ -783,7 +824,7 @@ function issue_(req) {
   const cat = categoryOrFail_(it.cat);
   const q = Core.toStockQty(it, cat.unit, req.qty, req.unit);
   if (q.error) throw new Error(q.error);
-  const asU = cat.unit === 'ks' && (Core.str(req.unit) === 'g' || Core.str(req.unit) === 'm') ? Core.str(req.unit) : '';
+  const asU = Core.str(req.unit) && Core.str(req.unit) !== cat.unit ? Core.str(req.unit) : '';
   applyIssue_(it, cat, q.qty, '', asU ? 'zadáno v ' + asU + ': ' + Core.fmt(Core.parseNumber(req.qty), 3) : '');
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
@@ -795,7 +836,7 @@ function setStock_(req) {
   const n = Core.parseNumber(req.count);
   if (isNaN(n) || n < 0 || n > 1e7) throw new Error('Stav musí být číslo od 0.');
   const target = Core.round6(n);
-  if (cat.unit === 'ks' && cat.key !== 'vlna' && !Core.isInt(target)) throw new Error('Počet kusů musí být celé číslo.');
+  if (cat.unit === 'ks' && !Core.altsOf(it).length && !Core.isInt(target)) throw new Error('Počet kusů musí být celé číslo.');
   const diff = Core.round6(target - it.stav);
   if (Math.abs(diff) < Core.EPS) return Object.assign({ ok: true }, itemOut_(it.id));
   if (diff > 0) {
@@ -1182,6 +1223,28 @@ function categoryNew_(req) {
   sheet_(SH.CATS).appendRow([key, name, unit, order, 'ano']);
   configChanged_();
   return Object.assign({ ok: true, key: key }, configOut_());
+}
+
+function categoryAltsSet_(req) {
+  const cat = categoryOrFail_(req.cat);
+  const raw = Array.isArray(req.alts) ? req.alts : [];
+  if (raw.length > 6) throw new Error('Nejvýš 6 dalších jednotek.');
+  const fields = readFields_().filter(function (x) { return x.cat === cat.key; });
+  const out = [];
+  raw.forEach(function (a) {
+    const u = Core.normalizeUnit(a && a.unit);
+    if (!u) throw new Error('Neplatná jednotka. Použij 1 až 10 znaků, začít musí písmenem.');
+    if (u === cat.unit) throw new Error('Jednotka ' + u + ' je hlavní jednotka kategorie.');
+    if (out.some(function (x) { return x.unit === u; })) throw new Error('Jednotka ' + u + ' je tam dvakrát.');
+    const f = fields.filter(function (x) { return x.key === Core.str(a.field); })[0];
+    if (!f || f.type !== 'cislo') throw new Error('Pro jednotku ' + u + ' vyber číselné pole kategorie, ze kterého se přepočítá (např. hmotnost klubka).');
+    out.push({ unit: u, field: f.key });
+  });
+  ensureAltsColumn_();
+  sheet_(SH.CATS).getRange(cat.row, 6).setValue(Core.stringifyAlts(out));
+  configChanged_();
+  _items = null;
+  return Object.assign({ ok: true }, configOut_());
 }
 
 const PROTECTED_CATS = ['vlna', 'vyplen']; // používá je výpočet produktů (návin, rezerva)

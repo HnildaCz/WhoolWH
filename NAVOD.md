@@ -46,3 +46,11 @@ Procento se mění v Nastavení → Práce a materiál (výchozí 10 %).
 ## Aktualizace: vlastní jednotka u nové kategorie
 
 Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml, l, balení) nebo se napíše vlastní (1–10 znaků, začíná písmenem). „ks" zůstává na celých číslech, každá jiná jednotka umožňuje desetinná čísla a cena se zadává za celou dávku. Kategorii lze použít i ve složení produktu v její jednotce. Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba).
+
+## Aktualizace: naskladnění v jiné jednotce (iterace A)
+
+- Při naskladnění i při založení položky jde vybrat jednotku množství (u vlny Kusy / Gramy / Metry). Přepočet na hlavní jednotku (klubka) se řídí hmotností a návinem položky. Cena se při jiné jednotce zadává za celou dodávku, aplikace dopočítá cenu za klubko.
+- Stejné jednotky platí při výdeji a ve složení produktu.
+- Další jednotky libovolné kategorie se nastavují v Nastavení → u kategorie „Další jednotky" → „＋ Přidat jednotku". Jednotka se přepočítá z číselného pole položky (kolik této jednotky je v 1 hlavní jednotce).
+- Ve Sheetu je v listu `Kategorie` nový sloupec `Další jednotky` (zápis např. `g=hmotnost;m=navin`).
+- Nahraď `Core.gs` a `Code.gs`, **spusť funkci `setup`** (přidá sloupec a vlně nastaví g a m) a udělej novou verzi nasazení. Na GitHub nahraj `web/`. Aplikaci na telefonu zavři a znovu otevři.

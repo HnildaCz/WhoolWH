@@ -502,6 +502,24 @@ def _(page, base, **k):
     page.keyboard.press('Escape')
 
 
+@step('naskladnění vlny v gramech (jiná jednotka) přepočítá na klubka a dopočítá cenu')
+def _(page, base, **k):
+    page.click('nav button[data-screen=sklad]')
+    card(page, 'Drops').click()
+    page.click('button:has-text("＋ Naskladnit")')
+    page.locator('.modal').last.locator('.chip:has-text("Gramy")').click()
+    lab(page, 'Množství').fill('90')
+    lab(page, 'Cena celé dodávky').fill('72')
+    expect(modal(page)).to_contain_text('Přidá se 1,8 ks')
+    expect(modal(page)).to_contain_text('cena za 1 ks: 40 Kč')
+    page.locator('.modal').last.locator('button.primary:has-text("Naskladnit")').click()
+    expect(page.locator('.banner')).to_contain_text('Naskladněno 1,8 ks')
+    batches = table(base, 'Dávky')
+    last = batches[-1]
+    assert last['Množství původně'] == 1.8 and last['Cena za jednotku s DPH'] == 40 and 'zadáno v g: 90' in last['Poznámka'], last
+    page.keyboard.press('Escape')
+
+
 @step('po vypršení přihlášení (server +8 dní) apka vyžádá nové přihlášení')
 def _(page, base, **k):
     http_get(base + '/__advance?ms=%d' % (8 * 24 * 3600 * 1000))

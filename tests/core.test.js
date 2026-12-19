@@ -613,3 +613,34 @@ test('jiná jednotka než ks: desetinná čísla, jen vlastní jednotka, cena za
   assert.match(Core.makeBatch('m', '5', '', '').error, /cenu celé dávky/);
   assert.equal(Core.makeBatch('ks', '2.5', '10', '').error, 'Počet kusů musí být celé číslo.');
 });
+
+// ---------- další jednotky kategorie ----------
+
+test('parseAlts / stringifyAlts: zápis do Sheetu a zpět, neplatné části se přeskočí', () => {
+  assert.deepEqual(Core.parseAlts('g=hmotnost;m=navin'), [{ unit: 'g', field: 'hmotnost' }, { unit: 'm', field: 'navin' }]);
+  assert.equal(Core.stringifyAlts(Core.parseAlts(' g = hmotnost ; m=navin ')), 'g=hmotnost;m=navin');
+  assert.deepEqual(Core.parseAlts('=EVIL;x;g=;g=hmotnost;g=jine'), [{ unit: 'g', field: 'hmotnost' }]);
+  assert.deepEqual(Core.parseAlts(''), []);
+  assert.deepEqual(Core.altsOf({ cat: 'vlna' }), Core.DEFAULT_ALTS.vlna, 'výchozí pro vlnu');
+  assert.deepEqual(Core.altsOf({ cat: 'vlna', alts: [] }), [], 'prázdný seznam z kategorie má přednost');
+  assert.deepEqual(Core.unitsOf({ cat: 'oci' }, 'ks'), ['ks']);
+  assert.deepEqual(Core.unitsOf({ cat: 'vlna' }, 'ks'), ['ks', 'g', 'm']);
+});
+
+test('toStockQty: další jednotka libovolné kategorie se přepočítá přes pole položky', () => {
+  const it = { cat: 'krabicky', vals: { v_baleni: 10 }, alts: [{ unit: 'bal', field: 'v_baleni' }] };
+  assert.deepEqual(Core.toStockQty(it, 'ks', '5', 'ks'), { qty: 5 });
+  assert.deepEqual(Core.toStockQty(it, 'ks', '2', 'bal'), { qty: 0.2 }, '1 ks = 10 bal v poli, tj. 2 bal = 0,2 ks');
+  assert.match(Core.toStockQty({ cat: 'krabicky', vals: {}, alts: it.alts }, 'ks', '2', 'bal').error, /přepočet na bal/);
+  assert.match(Core.toStockQty(it, 'ks', '2', 'kg').error, /nemá jednotku kg/);
+  const sn = { cat: 'snura', vals: { cm_na_m: 100 }, alts: [{ unit: 'cm', field: 'cm_na_m' }] };
+  assert.deepEqual(Core.toStockQty(sn, 'm', '250', 'cm'), { qty: 2.5 });
+  assert.deepEqual(Core.toStockQty(sn, 'm', '2,5', 'm'), { qty: 2.5 });
+});
+
+test('makeBatch s forceTotal: i hlavní jednotka ks dostane cenu za celou dodávku a desetinné množství', () => {
+  const b = Core.makeBatch('ks', '1.8', '', '72', true);
+  assert.equal(b.qty, 1.8); assert.equal(b.unitPrice, 40); assert.equal(b.total, 72);
+  assert.match(Core.makeBatch('ks', '1.8', '', '', true).error, /cenu celé dávky/);
+  assert.equal(Core.makeBatch('ks', '1.8', '40', '').error, 'Počet kusů musí být celé číslo.');
+});

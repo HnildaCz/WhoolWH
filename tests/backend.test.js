@@ -470,7 +470,7 @@ test('výdej: neplatné množství a jednotky', () => {
   const { b, id } = stocked();
   assert.match(b.call('issue', { id, qty: 0 }).error, /větší než 0/);
   assert.match(b.call('issue', { id, qty: 1.5 }).error, /celé číslo/);
-  assert.match(b.call('issue', { id, qty: 1, unit: 'kg' }).error, /jednotka/);
+  assert.match(b.call('issue', { id, qty: 1, unit: 'kg' }).error, /nemá jednotku kg/);
   assert.equal(items(b)[0].stav, 10);
 });
 
@@ -487,10 +487,10 @@ test('výdej vlny v gramech přepočítá na desetinná klubka (80 g z klubek po
   assert.deepEqual(r.batches.map((x) => x.left), [2.4, 6]);
 });
 
-test('výdej v gramech jen u vlny; oči v gramech nejdou', () => {
+test('výdej v gramech jen u kategorie, která má jednotku g; oči v gramech nejdou', () => {
   const b = fresh();
   const id = b.call('itemCreate', { cat: 'oci', vals: { barva: 'černá', velikost: 8, tvar: 'kulaté' }, initial: { qty: 10, price: 2 } }).item.id;
-  assert.match(b.call('issue', { id, qty: 5, unit: 'g' }).error, /jen u vlny/);
+  assert.match(b.call('issue', { id, qty: 5, unit: 'g' }).error, /nemá jednotku g/);
   assert.equal(b.call('issue', { id, qty: 5 }).item.stav, 5);
 });
 
@@ -1156,4 +1156,100 @@ test('nová kategorie: neplatná jednotka se odmítne, bez jednotky je ks, ks/g 
   assert.equal(b.call('categoryNew', { name: 'Bez' }).categories.find((x) => x.key === 'bez').unit, 'ks');
   assert.equal(b.call('categoryNew', { name: 'Gramy2', unit: 'G' }).categories.find((x) => x.key === 'gramy2').unit, 'g');
   assert.equal(b.call('categoryNew', { name: 'Role', unit: 'role' }).categories.find((x) => x.key === 'role').unit, 'role');
+});
+
+// ---------- naskladnění v jiné jednotce ----------
+
+test('naskladnění vlny v gramech: přepočet na klubka, cena celé dodávky, poznámka v dávce', () => {
+  const { b, id } = stocked();                       // 10 ks, klubko 50 g, návin 120,5 m
+  const r = b.call('receive', { id, qty: '90', unit: 'g', priceTotal: '72', date: '2026-03-01' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 11.8);
+  const batch = b.sheet('Dávky').table().pop();
+  assert.equal(batch['Množství původně'], 1.8);
+  assert.equal(batch['Cena za jednotku s DPH'], 40);
+  assert.equal(batch['Cena celkem s DPH'], 72);
+  assert.match(batch['Poznámka'], /zadáno v g: 90/);
+  assert.equal(logRows(b).pop()['Množství'] || logRows(b).pop()['Změna'], 1.8);
+  // v metrech: 241 m = 2 klubka
+  const r2 = b.call('receive', { id, qty: '241', unit: 'm', priceTotal: '100', date: '2026-03-02' });
+  assert.equal(r2.item.stav, 13.8);
+  // v jiné jednotce je cena za celou dodávku povinná, cena za kus se nebere
+  assert.match(b.call('receive', { id, qty: '50', unit: 'g', price: '40', date: '2026-03-03' }).error, /cenu celé dávky/);
+  assert.match(b.call('receive', { id, qty: '50', unit: 'kg', priceTotal: '10', date: '2026-03-03' }).error, /nemá jednotku kg/);
+  assert.equal(items(b)[0].stav, 13.8, 'po chybách se nic nezměnilo');
+  // původní příjem v ks funguje dál (celé číslo, cena za kus)
+  assert.equal(b.call('receive', { id, qty: '2', price: '45', date: '2026-03-04' }).item.stav, 15.8);
+  assert.match(b.call('receive', { id, qty: '1,5', price: '45', date: '2026-03-04' }).error, /celé číslo/);
+});
+
+test('naskladnění v jiné jednotce jde vrátit zpět', () => {
+  const { b, id } = stocked();
+  b.call('receive', { id, qty: '90', unit: 'g', priceTotal: '72', date: '2026-03-01' });
+  const r = b.call('undo', { id });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 10);
+});
+
+test('založení položky s počátečním množstvím v gramech', () => {
+  const b = fresh();
+  const r = b.call('itemCreate', { cat: 'vlna', vals: VLNA, initial: { qty: '125', unit: 'g', priceTotal: '100', date: '2026-01-01' } });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 2.5);
+  assert.equal(b.sheet('Dávky').table()[0]['Cena za jednotku s DPH'], 40);
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Alize' }), initial: { qty: '125', unit: 'g', price: '40' } }).error, /cenu celé dávky/);
+});
+
+test('další jednotky vlastní kategorie: nastavení, příjem, výdej a složení produktu', () => {
+  const b = fresh();
+  b.call('categoryNew', { name: 'Šňůra', unit: 'm' });
+  b.call('fieldNew', { cat: 'snura', name: 'Cm na metr', type: 'cislo' });
+  b.call('fieldNew', { cat: 'snura', name: 'Typ', type: 'text' });
+  const bad = (alts, re) => assert.match(b.call('categoryAltsSet', { cat: 'snura', alts }).error, re, JSON.stringify(alts));
+  bad([{ unit: 'm', field: 'cm_na_metr' }], /hlavní jednotka/);
+  bad([{ unit: 'cm', field: 'neexistuje' }], /číselné pole/);
+  bad([{ unit: 'cm', field: 'typ' }], /číselné pole/);
+  bad([{ unit: '=SUM(1)', field: 'cm_na_metr' }], /Neplatná jednotka/);
+  bad([{ unit: 'cm', field: 'cm_na_metr' }, { unit: 'cm', field: 'cm_na_metr' }], /dvakrát/);
+  assert.match(b.call('categoryAltsSet', { cat: 'nic', alts: [] }).error, /Kategorie/);
+  const ok = b.call('categoryAltsSet', { cat: 'snura', alts: [{ unit: 'cm', field: 'cm_na_metr' }] });
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(ok.categories.find((c) => c.key === 'snura').alts, [{ unit: 'cm', field: 'cm_na_metr' }]);
+  assert.equal(b.sheet('Kategorie').table().find((x) => Object.values(x).includes('snura'))['Další jednotky'], 'cm=cm_na_metr');
+  const it = b.call('itemCreate', { cat: 'snura', vals: { cm_na_metr: '100', typ: 'bavlna' }, initial: { qty: '250', unit: 'cm', priceTotal: '50', date: '2026-01-01' } });
+  assert.equal(it.ok, true, JSON.stringify(it));
+  assert.equal(it.item.stav, 2.5);
+  assert.deepEqual(it.item.alts, [{ unit: 'cm', field: 'cm_na_metr' }]);
+  assert.equal(b.call('receive', { id: it.item.id, qty: '50', unit: 'cm', priceTotal: '5', date: '2026-01-02' }).item.stav, 3);
+  assert.equal(b.call('issue', { id: it.item.id, qty: '100', unit: 'cm' }).item.stav, 2);
+  const p = b.call('productCreate', { name: 'Taška', hours: '0', lines: [{ item: it.item.id, qty: '50', unit: 'cm' }] });
+  assert.equal(p.ok, true, JSON.stringify(p));
+  assert.equal(b.call('productIssue', { id: p.product.id, pieces: '2' }).items.find((i) => i.id === it.item.id).stav, 1);
+  // odebrání jednotky: dál nejde zadávat
+  assert.equal(b.call('categoryAltsSet', { cat: 'snura', alts: [] }).ok, true);
+  assert.match(b.call('issue', { id: it.item.id, qty: '10', unit: 'cm' }).error, /jednotce m/);
+});
+
+test('starý list Kategorie bez sloupce „Další jednotky“: vlna má g a m, setup sloupec doplní', () => {
+  const b = fresh();
+  const sh = b.sheet('Kategorie');
+  const headers = sh.headers();
+  assert.equal(headers[5], 'Další jednotky');
+  sh.getRange(1, 6).setValue('');
+  sh.getRange(2, 6).setValue('');
+  const vlna = () => b.call('state').state.categories.find((c) => c.key === 'vlna').alts;
+  assert.deepEqual(vlna(), [{ unit: 'g', field: 'hmotnost' }, { unit: 'm', field: 'navin' }]);
+  assert.equal(b.call('issue', { id: mkVlna(b, { initial: { qty: 3, price: 10 } }).item.id, qty: 50, unit: 'g' }).ok, true);
+  b.setup();
+  assert.equal(b.sheet('Kategorie').headers()[5], 'Další jednotky');
+  assert.equal(b.sheet('Kategorie').table()[0]['Další jednotky'], 'g=hmotnost;m=navin');
+  assert.deepEqual(vlna(), [{ unit: 'g', field: 'hmotnost' }, { unit: 'm', field: 'navin' }]);
+});
+
+test('vlna bez dalších jednotek (uživatel je odebral): g a m se nepřijímají ani nevydávají', () => {
+  const { b, id } = stocked();
+  assert.equal(b.call('categoryAltsSet', { cat: 'vlna', alts: [] }).ok, true);
+  assert.match(b.call('issue', { id, qty: '50', unit: 'g' }).error, /nemá jednotku g/);
+  assert.match(b.call('receive', { id, qty: '50', unit: 'g', priceTotal: '10' }).error, /nemá jednotku g/);
+  assert.equal(b.call('setStock', { id, count: '3,5' }).ok === false, true, 'bez dalších jednotek zase jen celé kusy');
 });

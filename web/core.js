@@ -255,6 +255,45 @@ var Core = (function () {
 
   // ---------- množství a dávky ----------
 
+  // ---------- další jednotky kategorie ----------
+  // Kategorie může mít kromě hlavní jednotky další (např. vlna: ks + g + m). Převod určuje číselné pole položky:
+  // pole = kolik další jednotky připadá na 1 hlavní jednotku (hmotnost klubka = g na 1 ks, návin = m na 1 ks).
+  var DEFAULT_ALTS = { vlna: [{ unit: 'g', field: 'hmotnost' }, { unit: 'm', field: 'navin' }] };
+
+  /** "g=hmotnost;m=navin" -> [{unit, field}] (neplatné části se přeskočí) */
+  function parseAlts(text) {
+    var out = [];
+    str(text).split(';').forEach(function (part) {
+      var kv = part.split('=');
+      if (kv.length !== 2) return;
+      var u = normalizeUnit(kv[0]), fld = str(kv[1]);
+      if (u && /^[A-Za-z0-9_]{1,60}$/.test(fld) && !out.some(function (a) { return a.unit === u; })) out.push({ unit: u, field: fld });
+    });
+    return out;
+  }
+
+  function stringifyAlts(alts) {
+    return (alts || []).map(function (a) { return a.unit + '=' + a.field; }).join(';');
+  }
+
+  /** další jednotky položky (item.alts z kategorie, jinak výchozí pro vlnu) */
+  function altsOf(item) {
+    if (item && Array.isArray(item.alts)) return item.alts;
+    return (item && DEFAULT_ALTS[item.cat]) || [];
+  }
+
+  function altOf(item, unit, catUnit) {
+    if (!unit || unit === catUnit) return null;
+    var list = altsOf(item);
+    for (var i = 0; i < list.length; i++) if (list[i].unit === unit) return list[i];
+    return null;
+  }
+
+  /** všechny jednotky položky: hlavní první */
+  function unitsOf(item, catUnit) {
+    return [catUnit].concat(altsOf(item).map(function (a) { return a.unit; }));
+  }
+
   /**
    * Převod zadaného množství na jednotku skladu.
    * catUnit: 'ks' (celá čísla) nebo jiná jednotka (g, m, l … desetinná čísla); unit: co uživatel zadal
@@ -265,6 +304,12 @@ var Core = (function () {
     if (isNaN(n) || n <= 0) return { error: 'Množství musí být číslo větší než 0.' };
     if (n > 1e7) return { error: 'Množství je příliš velké.' };
     var u = str(unit) || catUnit;
+    var alt = altOf(item, u, catUnit);
+    if (alt) {
+      var f = Number(item.vals && item.vals[alt.field]);
+      if (!(f > 0)) return { error: 'Položka nemá vyplněnou hodnotu pro přepočet na ' + u + ' (pole ' + alt.field + ').' };
+      return { qty: round6(n / f) };
+    }
     if (catUnit !== 'ks') {
       if (u !== catUnit) return { error: catUnit === 'g' ? 'Výplň se eviduje v gramech.' : 'Tato kategorie se eviduje v jednotce ' + catUnit + '.' };
       return { qty: round6(n) };
@@ -273,19 +318,7 @@ var Core = (function () {
       if (!isInt(n)) return { error: 'Počet kusů musí být celé číslo.' };
       return { qty: n };
     }
-    if (u === 'g') {
-      if (item.cat !== 'vlna') return { error: 'Gramy lze zadat jen u vlny.' };
-      var h = Number(item.vals && item.vals.hmotnost);
-      if (!(h > 0)) return { error: 'Položka nemá vyplněnou hmotnost klubka.' };
-      return { qty: round6(n / h) };
-    }
-    if (u === 'm') {
-      if (item.cat !== 'vlna') return { error: 'Metry lze zadat jen u vlny.' };
-      var nv = Number(item.vals && item.vals.navin);
-      if (!(nv > 0)) return { error: 'Položka nemá vyplněný návin klubka.' };
-      return { qty: round6(n / nv) };
-    }
-    return { error: 'Neplatná jednotka.' };
+    return { error: 'Tato kategorie nemá jednotku ' + u + '.' };
   }
 
   /**
@@ -293,11 +326,11 @@ var Core = (function () {
    * ks-kategorie: price = cena za 1 ks s DPH, qty celé číslo
    * g-kategorie:  priceTotal = cena za celou dávku s DPH, qty v gramech
    */
-  function makeBatch(catUnit, qty, price, priceTotal) {
+  function makeBatch(catUnit, qty, price, priceTotal, forceTotal) {
     var q = parseNumber(qty);
     if (isNaN(q) || q <= 0) return { error: 'Množství musí být číslo větší než 0.' };
     if (q > 1e7) return { error: 'Množství je příliš velké.' };
-    if (catUnit !== 'ks') {
+    if (catUnit !== 'ks' || forceTotal) {
       var t = parseNumber(priceTotal);
       if (isNaN(t) || t < 0 || t > 1e9) return { error: 'Zadej cenu celé dávky (od 0).' };
       return { qty: round6(q), unitPrice: round6(t / q), total: round2(t) };
@@ -376,12 +409,12 @@ var Core = (function () {
   // ---------- produkty (krok 2) ----------
 
   /**
-   * Množství ve složení produktu. Vlna smí být v klubkách desetinně (0,5 ks), g a m se přepočítají přes hmotnost / návin.
+   * Množství ve složení produktu. Kategorie s dalšími jednotkami (vlna) smí být v hlavní jednotce desetinně (0,5 ks), další jednotky se přepočítají přes pole položky.
    * Ostatní kategorie se řídí jako běžný výdej (ks celé číslo, výplň v g).
    */
   function recipeQty(item, catUnit, qty, unit) {
     var u = str(unit) || catUnit;
-    if (item.cat === 'vlna' && u === 'ks') {
+    if (catUnit === 'ks' && u === 'ks' && altsOf(item).length) {
       var n = parseNumber(qty);
       if (isNaN(n) || n <= 0) return { error: 'Množství musí být číslo větší než 0.' };
       if (n > 1e7) return { error: 'Množství je příliš velké.' };
@@ -638,7 +671,7 @@ var Core = (function () {
     FIXED_HEADERS: FIXED_HEADERS, FIELD_TYPES: FIELD_TYPES, COLORS: COLORS,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES, DEFAULT_FIELDS: DEFAULT_FIELDS, DEFAULT_LISTS: DEFAULT_LISTS,
     str: str, round6: round6, round2: round2, fold: fold, parseNumber: parseNumber, fmt: fmt, isInt: isInt, isRid: isRid,
-    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, normalizeUnit: normalizeUnit, slugify: slugify,
+    headerFor: headerFor, categoryFields: categoryFields, defaultsFor: defaultsFor, stockUnit: stockUnit, normalizeUnit: normalizeUnit, parseAlts: parseAlts, stringifyAlts: stringifyAlts, altsOf: altsOf, unitsOf: unitsOf, DEFAULT_ALTS: DEFAULT_ALTS, slugify: slugify,
     validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
     itemKey: itemKey, findDuplicate: findDuplicate, eanKey: eanKey, findByEan: findByEan,
     totals: totals, categoryTotals: categoryTotals,
