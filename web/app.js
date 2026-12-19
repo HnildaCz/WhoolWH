@@ -112,6 +112,15 @@
     return Core.fmt(it.stav, unitOf(it) !== 'ks' ? 1 : 2) + ' ' + unitOf(it);
   }
 
+  function manualViewUrl(id) { return 'https://drive.google.com/file/d/' + encodeURIComponent(id) + '/view'; }
+  function manualDownloadUrl(id) { return 'https://drive.google.com/uc?export=download&id=' + encodeURIComponent(id); }
+  function manualsOf(p) { return p.manuals || []; }
+  function manualBadge(p) {
+    var n = manualsOf(p).length;
+    if (!n) return null;
+    return h('span', { class: 'mbadge', title: 'Produkt má návod (PDF)', text: '📄 Návod' + (n > 1 ? ' · ' + n + ' PDF' : '') });
+  }
+
   function thumbUrl(id, size) { return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(id) + '&sz=w' + (size || 200); }
 
   // ====================== komunikace se serverem ======================
@@ -132,6 +141,17 @@
     return rawPost(Object.assign({ action: action, token: S.token }, fields || {})).then(function (res) {
       if (!res.ok && res.code === 'AUTH') { goLogin(); throw new Error(res.error); }
       if (!res.ok) throw new Error(res.error || 'Chyba');
+      return res;
+    });
+  }
+
+  // přímé volání zápisu mimo frontu (velké PDF se nesmí ukládat do paměti zařízení); bez připojení selže
+  function directCall(action, fields) {
+    return rawPost(Object.assign({ action: action, token: S.token, rid: newRid() }, fields || {})).then(function (res) {
+      if (!res.ok && res.code === 'AUTH') { goLogin(); throw new Error(res.error); }
+      if (!res.ok) { var e = new Error(res.error || 'Chyba'); e.res = res; throw e; }
+      S.offline = false;
+      applyResponse(res);
       return res;
     });
   }
@@ -1455,6 +1475,7 @@
         firstPhotoThumb(p),
         h('div', { class: 'grow' },
           h('div', { class: 'title', text: p.name }),
+          manualBadge(p) || h('span', {}),
           h('div', { class: 'sub', text: 'Náklady ' + money(c.total) + (c.complete ? '' : ' (neúplné)') })),
         h('div', { class: 'qty' }, h('b', { text: String(can) }), h('div', { class: 'sub', text: 'lze vyrobit' }))));
     });
@@ -1504,12 +1525,23 @@
       })));
     }
     if (p.note) body.appendChild(h('p', { text: p.note }));
+    var mans = manualsOf(p);
+    var msec = manualsSection(p);
+    if (mans.length) {
+      var total = mans.reduce(function (s, m) { return s + (Number(m.size) || 0); }, 0);
+      body.appendChild(h('div', { class: 'manual-banner' },
+        h('div', { class: 'grow' }, h('b', { text: 'Tento produkt má návod' }), h('div', { class: 'small', text: mans.length + ' PDF · celkem ' + Core.fmtBytes(total) })),
+        mans.length === 1
+          ? h('a', { class: 'btn small', href: manualViewUrl(mans[0].file), target: '_blank', rel: 'noopener', text: 'Otevřít' })
+          : h('button', { class: 'btn small', type: 'button', text: 'Zobrazit', onclick: function () { msec.scrollIntoView({ block: 'center' }); } })));
+    }
     var ct = costTable(p);
     body.appendChild(h('h3', { text: 'Složení a náklady' }));
     body.appendChild(ct.node);
     if (!ct.cost.complete) body.appendChild(h('div', { class: 'banner err', text: 'Některé položky nemají cenu, součet je neúplný.' }));
     var can = Core.producible(p, itemsMap(), unitsMap(), reservePct());
     body.appendChild(h('p', { class: 'muted', text: 'Ze současného skladu lze vyrobit: ' + can + ' ks' + (reservePct() > 0 ? ' (u vlny a výplně počítáno s rezervou ' + Core.fmt(reservePct(), 2) + ' %)' : '') }));
+    body.appendChild(msec);
     body.appendChild(h('div', { class: 'row', style: 'margin:12px 0' },
       h('button', { class: 'btn primary grow', text: '− Vyskladnit', onclick: function () { openProductIssue(p); } })));
     body.appendChild(h('div', { class: 'row', style: 'margin-top:10px' },
@@ -1518,6 +1550,80 @@
       h('button', { class: 'btn small', text: 'Vrátit poslední výdej', onclick: function () { undoProductIssue(p); } }),
       h('button', { class: 'btn small', text: 'Historie', onclick: function () { openProductHistory(p); } }),
       h('button', { class: 'btn small danger', text: 'Smazat', onclick: function () { askDeleteProduct(p); } })));
+  }
+
+
+  function manualsSection(p) {
+    var box = h('div', { class: 'card manuals' });
+    box.appendChild(h('div', { class: 'row' }, h('b', { class: 'grow', text: 'Návody (PDF)' }), h('span', { class: 'muted small', text: 'limit ' + Math.round(Core.MAX_MANUAL_BYTES / 1048576) + ' MB / soubor' })));
+    var mans = manualsOf(p);
+    if (!mans.length) box.appendChild(h('div', { class: 'muted small', style: 'padding:6px 0', text: 'Zatím žádný návod.' }));
+    mans.forEach(function (m) {
+      box.appendChild(h('div', { class: 'row mrow' },
+        h('div', { class: 'grow' }, h('div', { class: 'mname', text: m.name }), h('div', { class: 'muted small', text: Core.fmtBytes(m.size) + (m.added ? ' · přidáno ' + fmtTime(m.added).split(' ')[0] : '') })),
+        h('a', { class: 'btn small', href: manualViewUrl(m.file), target: '_blank', rel: 'noopener', 'aria-label': 'Otevřít ' + m.name, text: 'Otevřít' }),
+        h('a', { class: 'btn small', href: manualDownloadUrl(m.file), target: '_blank', rel: 'noopener', 'aria-label': 'Stáhnout ' + m.name, text: 'Stáhnout' }),
+        h('button', { class: 'btn small danger', type: 'button', 'aria-label': 'Smazat ' + m.name, text: 'Smazat', onclick: function () { askDeleteManual(p, m); } })));
+    });
+    box.appendChild(h('button', { class: 'btn primary block', type: 'button', style: 'margin-top:8px', text: '＋ Přidat PDF', onclick: function () { openAddManual(p); } }));
+    return box;
+  }
+
+  function askDeleteManual(p, m) {
+    choose('Smazat návod?', m.name + ' – soubor se odstraní z produktu i z Disku.', [
+      { label: 'Smazat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) {
+      if (!a) return;
+      directCall('manualDelete', { id: p.id, manual: m.id }).then(function () { toast('Návod smazán.'); })
+        .catch(function (e) { toast(e.net ? 'Bez připojení – návod nejde smazat.' : (e.message || 'Smazání se nezdařilo.'), 'err'); });
+    });
+  }
+
+  function openAddManual(p) {
+    openModal('Přidat návod – ' + p.name, function (body, m) {
+      var file = h('input', { type: 'file', accept: 'application/pdf,.pdf', hidden: true, 'aria-label': 'PDF soubor' });
+      var chosen = null;
+      var info = h('div', {});
+      var err = h('div', {});
+      var bar = h('div', { class: 'progress', hidden: true }, h('div', { class: 'progress-in' }));
+      var go = h('button', { class: 'btn primary block', type: 'button', text: 'Nahrát', disabled: true, onclick: function () {
+        if (!chosen) return;
+        var label = go.textContent;
+        go.disabled = true; go.textContent = 'Nahrávám…'; bar.hidden = false; showErr(err, '');
+        readAsDataUrl(chosen).then(function (data) {
+          return directCall('manualAdd', { id: p.id, name: Core.manualFileName(chosen.name), data: data });
+        }).then(function () {
+          m.close();
+          toast('Návod přidán.');
+        }).catch(function (e) {
+          go.disabled = false; go.textContent = label; bar.hidden = true;
+          showErr(err, e.net ? 'Bez připojení – PDF se nepodařilo nahrát. Zkus to znovu.' : (e.message || 'Nahrání se nezdařilo.'));
+        });
+      } });
+      var pick = h('button', { class: 'btn block', type: 'button', text: 'Vybrat PDF', onclick: function () { file.click(); } });
+      file.addEventListener('change', function () {
+        var f = file.files && file.files[0];
+        file.value = '';
+        clear(info); showErr(err, '');
+        chosen = null; go.disabled = true;
+        if (!f) return;
+        var v = Core.validateManualFile(f.name, f.size, f.type);
+        info.appendChild(h('div', { class: 'filebox' + (v.error ? ' bad' : '') },
+          h('div', { class: 'grow' }, h('div', { class: 'mname', text: f.name }), h('div', { class: 'muted small', text: Core.fmtBytes(f.size) }))));
+        if (v.error) { showErr(err, v.error); pick.textContent = 'Vybrat jiný soubor'; return; }
+        chosen = f; go.disabled = false; pick.textContent = 'Vybrat jiný soubor';
+      });
+      body.appendChild(h('p', { class: 'muted small', text: 'Jeden produkt může mít víc PDF. Soubor se uloží na Disk beze změny, největší povolená velikost je ' + Math.round(Core.MAX_MANUAL_BYTES / 1048576) + ' MB. Kdo má odkaz, soubor uvidí (stejně jako fotky).' }));
+      body.appendChild(file); body.appendChild(pick); body.appendChild(info); body.appendChild(err); body.appendChild(bar); body.appendChild(go);
+    });
+  }
+
+  function readAsDataUrl(f) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result)); };
+      r.onerror = function () { reject(new Error('Soubor se nepodařilo přečíst.')); };
+      r.readAsDataURL(f);
+    });
   }
 
   function undoProductIssue(p) {

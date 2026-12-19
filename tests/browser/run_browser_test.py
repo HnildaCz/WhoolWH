@@ -507,6 +507,39 @@ def _(page, base, **k):
     page.locator('.card.item', has_text='Medvídek').first.click()
 
 
+@step('krok C: PDF návody – nahrání, limit 15 MB, odznak v seznamu, otevření a smazání')
+def _(page, base, **k):
+    pdf = b'%PDF-1.4\n' + b'x' * 2000
+    modal(page).locator('button:has-text("＋ Přidat PDF")').click()
+    up = page.locator('.modal').last
+    expect(up).to_contain_text('15 MB')
+    up.locator('input[aria-label="PDF soubor"]').set_input_files(files=[{'name': 'Velký atlas.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-' + b'0' * (16 * 1024 * 1024)}])
+    expect(up.locator('.banner.err')).to_contain_text('velikost souboru povoluje stanovený limit 15 MB')
+    expect(up.locator('button.primary:has-text("Nahrát")')).to_be_disabled()
+    up.locator('input[aria-label="PDF soubor"]').set_input_files(files=[{'name': 'text.txt', 'mimeType': 'text/plain', 'buffer': b'ahoj'}])
+    expect(up.locator('.banner.err')).to_contain_text('jen soubor PDF')
+    up.locator('input[aria-label="PDF soubor"]').set_input_files(files=[{'name': 'Návod tělo.pdf', 'mimeType': 'application/pdf', 'buffer': pdf}])
+    expect(up.locator('.banner.err')).to_have_count(0)
+    up.locator('button.primary:has-text("Nahrát")').click()
+    expect(page.locator('.manual-banner')).to_contain_text('Tento produkt má návod')
+    expect(page.locator('.manuals .mrow')).to_have_count(1)
+    expect(page.locator('.manuals .mrow')).to_contain_text('Návod tělo.pdf')
+    link = page.locator('.manuals a[aria-label="Otevřít Návod tělo.pdf"]')
+    assert 'drive.google.com/file/d/' in link.get_attribute('href'), link.get_attribute('href')
+    assert link.get_attribute('target') == '_blank'
+    assert 'export=download' in page.locator('.manuals a[aria-label="Stáhnout Návod tělo.pdf"]').get_attribute('href')
+    rows = table(base, 'Návody')
+    assert len(rows) == 1 and rows[0]['Název souboru'] == 'Návod tělo.pdf' and rows[0]['Velikost (B)'] == len(pdf), rows
+    modal(page).locator('.modal-head button').first.click()
+    expect(page.locator('.card.item', has_text='Medvídek').first.locator('.mbadge')).to_contain_text('Návod')
+    page.locator('.card.item', has_text='Medvídek').first.click()
+    modal(page).locator('button[aria-label="Smazat Návod tělo.pdf"]').click()
+    page.locator('.modal').last.get_by_role('button', name='Smazat', exact=True).click()
+    expect(page.locator('.manuals .mrow')).to_have_count(0)
+    expect(page.locator('.manual-banner')).to_have_count(0)
+    assert table(base, 'Návody') == []
+
+
 @step('krok 2: historie produktu a ochrana položky použité v produktu')
 def _(page, **k):
     modal(page).locator('button:has-text("Historie")').click()

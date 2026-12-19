@@ -13,7 +13,7 @@ const PIN = 'ZMEN-MA-NA-VLASTNI-HESLO'; // heslo pro přihlášení (min. 8 znak
 const SH = {
   ITEMS: 'Položky', CATS: 'Kategorie', FIELDS: 'Pole', LISTS: 'Číselníky',
   BATCHES: 'Dávky', LOG: 'Pohyby', SETTINGS: 'Nastavení',
-  PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů'
+  PRODUCTS: 'Produkty', RECIPE: 'Složení', VERSIONS: 'Verze produktů', PISSUES: 'Výdeje produktů', MANUALS: 'Návody'
 };
 const FIXED_KEYS = ['id', 'cat', 'ean', 'stav', 'min', 'foto', 'g', 'm', 'created', 'updated'];
 const CAT_HEADERS = ['Klíč', 'Název', 'Jednotka', 'Pořadí', 'Aktivní', 'Další jednotky'];
@@ -27,12 +27,15 @@ const PRODUCT_HEADERS = ['ID', 'Název', 'Poznámka', 'Hodiny práce', 'Hodinov�
 const RECIPE_HEADERS = ['ID produktu', 'ID položky', 'Množství', 'Jednotka'];
 const VERSION_HEADERS = ['Čas', 'ID produktu', 'Verze', 'Změna', 'Data'];
 const PISSUE_HEADERS = ['ID výdeje', 'Čas', 'ID produktu', 'Název', 'Kusů', 'Materiál/ks', 'Práce/ks', 'Náklady/ks', 'Náklady celkem', 'Prodejní cena/ks', 'Prodejní cena celkem', 'Stav', 'Detail'];
+const MANUAL_HEADERS = ['ID', 'ID produktu', 'Název souboru', 'ID souboru na Disku', 'Velikost (B)', 'Přidáno'];
 const RATE_KEY = 'Hodinová sazba';
 const RESERVE_KEY = 'Rezerva materiálu (%)';
 const MAX_PRODUCT_PHOTOS = 5;
 
 const FOLDER_NAME = 'Sklad vlny - fotky';
 const PROP_FOLDER = 'FOTO_FOLDER_ID';
+const MANUAL_FOLDER_NAME = 'Sklad vlny - návody';
+const PROP_MANUAL_FOLDER = 'MANUAL_FOLDER_ID';
 const PROP_SS = 'SS_ID';
 const PROP_AUTH = 'AUTH';
 const PROP_TOKENS = 'TOKENS';
@@ -67,6 +70,7 @@ function setup() {
   makeSheet_(SH.RECIPE, RECIPE_HEADERS, [], [1, 2, 4]);
   makeSheet_(SH.VERSIONS, VERSION_HEADERS, [], [1, 2, 4, 5]);
   makeSheet_(SH.PISSUES, PISSUE_HEADERS, [], [1, 2, 3, 4, 12, 13]);
+  makeSheet_(SH.MANUALS, MANUAL_HEADERS, [], [1, 2, 3, 4, 6]);
   ensureRateSetting_();
 
   // Položky: pevné sloupce + sloupce polí
@@ -194,6 +198,8 @@ function dispatch_(req) {
     case 'productUndo': return productUndo_(req);
     case 'productHistory': return productHistory_(req);
     case 'sales': return sales_();
+    case 'manualAdd': return manualAdd_(req);
+    case 'manualDelete': return manualDelete_(req);
     case 'settingsSet': return settingsSet_(req);
     default: throw new Error('Neznámá akce: ' + req.action);
   }
@@ -271,10 +277,11 @@ let _cfg = null;      // kategorie, pole a seznamy (načtou se jednou za požada
 let _items = null;    // položky (cache za požadavek, maže se při zápisu)
 let _batches = null;  // dávky (cache za požadavek)
 let _prods = null;    // produkty (cache za požadavek)
+let _mans = null;     // návody (cache za požadavek)
 let _lp = null;       // ceny posledních dávek (cache za požadavek)
 let _struct = false;  // záhlaví listu Položky už bylo zkontrolováno
 
-function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _prods = null; _lp = null; _struct = false; }
+function resetCaches_() { _ss = null; _shCache = {}; _cols = null; _tz = null; _cfg = null; _items = null; _batches = null; _prods = null; _mans = null; _lp = null; _struct = false; }
 
 function cfg_() {
   if (!_cfg) _cfg = { cats: readCategoriesRaw_(), fields: readFieldsRaw_(), lists: readListsRaw_() };
@@ -1000,7 +1007,7 @@ function readProducts_() {
 }
 
 function publicProduct_(p) {
-  return { id: p.id, name: p.name, note: p.note, hours: p.hours, rate: p.rate, fotky: p.fotky, lines: p.lines, created: p.created, updated: p.updated };
+  return { id: p.id, name: p.name, note: p.note, hours: p.hours, rate: p.rate, fotky: p.fotky, manuals: manualsOf_(p.id), lines: p.lines, created: p.created, updated: p.updated };
 }
 
 function findProduct_(id) {
@@ -1093,6 +1100,7 @@ function productDelete_(req) {
   sheet_(SH.PRODUCTS).deleteRow(p.row);
   _prods = null;
   p.fotky.forEach(trashPhoto_);
+  removeManualsOf_(p.id);
   return { ok: true, deletedProduct: p.id };
 }
 
@@ -1412,4 +1420,80 @@ function savePhoto_(dataUrl, id) {
 
 function trashPhoto_(fotoId) {
   try { DriveApp.getFileById(fotoId).setTrashed(true); } catch (e) { /* už neexistuje */ }
+}
+
+// ---------- PDF návody k produktům ----------
+
+function ensureManualsSheet_() {
+  if (!ss_().getSheetByName(SH.MANUALS)) {
+    makeSheet_(SH.MANUALS, MANUAL_HEADERS, [], [1, 2, 3, 4, 6]);
+    _shCache = {};
+  }
+}
+
+function readManuals_() {
+  if (_mans) return _mans;
+  ensureManualsSheet_();
+  _mans = readRows_(SH.MANUALS, 6).map(function (r, i) {
+    return { row: i + 2, id: str_(r[0]), product: str_(r[1]), name: str_(r[2]), file: str_(r[3]), size: Number(r[4]) || 0, added: str_(r[5]) };
+  }).filter(function (m) { return m.id !== ''; });
+  return _mans;
+}
+
+function manualsOf_(productId) {
+  return readManuals_().filter(function (m) { return m.product === productId; }).map(function (m) {
+    return { id: m.id, name: m.name, file: m.file, size: m.size, added: m.added };
+  });
+}
+
+function getManualFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty(PROP_MANUAL_FOLDER);
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* složka smazána – vytvoříme novou */ }
+  }
+  const f = DriveApp.createFolder(MANUAL_FOLDER_NAME);
+  props.setProperty(PROP_MANUAL_FOLDER, f.getId());
+  return f;
+}
+
+// req: { id: ID produktu, name: název souboru, data: 'data:application/pdf;base64,…' }
+function manualAdd_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const m = /^data:application\/pdf;base64,([A-Za-z0-9+\/=\s]+)$/.exec(String(req.data));
+  if (!m) throw new Error('Nahrát jde jen soubor PDF.');
+  const existing = manualsOf_(p.id);
+  if (existing.length >= Core.MAX_PRODUCT_MANUALS) throw new Error('Produkt může mít nejvýš ' + Core.MAX_PRODUCT_MANUALS + ' návodů.');
+  const bytes = Utilities.base64Decode(m[1].replace(/\s+/g, ''));
+  const v = Core.validateManualFile(Core.str(req.name) || 'navod.pdf', bytes.length, 'application/pdf');
+  if (v.error) throw new Error(v.error);
+  // PDF začíná znaky %PDF
+  if (!(bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70)) throw new Error('Soubor není platné PDF.');
+  const blob = Utilities.newBlob(bytes, 'application/pdf', String(p.id) + '_' + Date.now() + '_' + v.name);
+  const file = getManualFolder_().createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const id = allocId_('N', readManuals_().map(function (x) { return x.id; }));
+  sheet_(SH.MANUALS).appendRow([id, p.id, v.name, file.getId(), bytes.length, now_()]);
+  _mans = null;
+  return { ok: true, product: publicProduct_(findProduct_(p.id)) };
+}
+
+// req: { id: ID produktu, manual: ID návodu }
+function manualDelete_(req) {
+  const p = findProduct_(req.id);
+  if (!p) throw new Error('Produkt neexistuje.');
+  const m = readManuals_().filter(function (x) { return x.id === Core.str(req.manual) && x.product === p.id; })[0];
+  if (!m) throw new Error('Návod neexistuje.');
+  sheet_(SH.MANUALS).deleteRow(m.row);
+  _mans = null;
+  trashPhoto_(m.file);
+  return { ok: true, product: publicProduct_(findProduct_(p.id)) };
+}
+
+function removeManualsOf_(productId) {
+  const mine = readManuals_().filter(function (x) { return x.product === productId; });
+  mine.slice().sort(function (a, b) { return b.row - a.row; }).forEach(function (x) { sheet_(SH.MANUALS).deleteRow(x.row); });
+  _mans = null;
+  mine.forEach(function (x) { trashPhoto_(x.file); });
 }

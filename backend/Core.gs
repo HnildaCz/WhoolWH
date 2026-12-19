@@ -631,6 +631,38 @@ var Core = (function () {
     return null;
   }
 
+
+  // ---------- PDF návody k produktům ----------
+
+  var MAX_MANUAL_BYTES = 15 * 1024 * 1024, MAX_PRODUCT_MANUALS = 10, MANUAL_NAME_MAX = 120;
+
+  /** Velikost souboru česky: 1,2 MB, 340 kB. */
+  function fmtBytes(n) {
+    var b = Number(n) || 0;
+    if (b >= 1048576) return fmt(b / 1048576, 1) + ' MB';
+    if (b >= 1024) return fmt(b / 1024, 0) + ' kB';
+    return b + ' B';
+  }
+
+  /** Název souboru bez cesty, max délka, vždy končí na .pdf. */
+  function manualFileName(name) {
+    var n = str(name).split(/[\\/]/).pop().replace(/[\u0000-\u001f<>:"|?*]/g, '').trim();
+    if (!/\.pdf$/i.test(n)) n = n + '.pdf';
+    if (n.length > MANUAL_NAME_MAX) n = n.slice(0, MANUAL_NAME_MAX - 4).replace(/\s+$/, '') + '.pdf';
+    return n;
+  }
+
+  /** Kontrola souboru před nahráním: PDF, nepráznivý, do 15 MB. Vrací { name } nebo { error }. */
+  function validateManualFile(name, size, type) {
+    var n = str(name);
+    var isPdf = /\.pdf$/i.test(n) || str(type).toLowerCase() === 'application/pdf';
+    if (!n || !isPdf) return { error: 'Nahrát jde jen soubor PDF.' };
+    var s = Number(size);
+    if (!isFinite(s) || s <= 0) return { error: 'Soubor je prázdný.' };
+    if (s > MAX_MANUAL_BYTES) return { error: 'Soubor má ' + fmtBytes(s) + ' – velikost souboru povoluje stanovený limit ' + Math.round(MAX_MANUAL_BYTES / 1048576) + ' MB.' };
+    return { name: manualFileName(n) };
+  }
+
   /** Počet kusů při vyskladnění produktu: celé číslo 1 a víc. */
   function validatePieces(v) {
     var n = parseNumber(v);
@@ -748,6 +780,7 @@ var Core = (function () {
     fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
     recipeQty: recipeQty, validateProduct: validateProduct, lineStockQty: lineStockQty, productCost: productCost,
     reserveFactor: reserveFactor, RESERVE_CATS: RESERVE_CATS, DEFAULT_RESERVE: DEFAULT_RESERVE, producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
+    fmtBytes: fmtBytes, manualFileName: manualFileName, validateManualFile: validateManualFile, MAX_MANUAL_BYTES: MAX_MANUAL_BYTES, MAX_PRODUCT_MANUALS: MAX_PRODUCT_MANUALS,
     validatePieces: validatePieces, validateSalePrice: validateSalePrice,
     PRODUCT_NAME_MAX: PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX: PRODUCT_NOTE_MAX,
     searchItems: searchItems, isLow: isLow, describe: describe,

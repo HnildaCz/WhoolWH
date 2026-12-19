@@ -126,3 +126,18 @@ textarea { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--li
 details.actual { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
 details.actual summary { cursor: pointer; font-weight: 600; }
 .row.sale { border-bottom: 1px solid var(--line); padding: 6px 0; align-items: flex-start; }
+
+.mbadge { display: inline-block; background: #efe8fb; color: #5b34b0; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; margin: 2px 0; }
+.manual-banner { display: flex; align-items: center; gap: 10px; background: var(--brand); color: #fff; border-radius: var(--radius); padding: 12px 14px; margin: 8px 0; }
+.manual-banner .btn { background: #fff; color: #5b34b0; border-color: #fff; text-decoration: none; font-weight: 700; }
+.manuals { margin: 12px 0; }
+.manuals .mrow { border-top: 1px solid var(--line); padding: 8px 0; gap: 6px; align-items: center; flex-wrap: wrap; }
+.manuals .mrow .grow { min-width: 140px; }
+.mname { font-weight: 600; word-break: break-word; }
+a.btn { text-decoration: none; display: inline-block; text-align: center; }
+.filebox { display: flex; border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.filebox.bad { border-color: var(--bad); }
+.progress { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin: 10px 0; }
+.progress-in { height: 100%; width: 40%; background: var(--brand); border-radius: 99px; animation: prog 1.2s ease-in-out infinite alternate; }
+@keyframes prog { from { margin-left: 0; } to { margin-left: 60%; } }
+@media (prefers-reduced-motion: reduce) { .progress-in { animation: none; width: 100%; } }

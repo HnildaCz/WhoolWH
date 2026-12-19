@@ -1,6 +1,6 @@
 # Plán dalších úprav (dohodnuto 19. 12. 2026)
 
-Pořadí: **A** naskladnění v jiné jednotce (hotovo) → **B** záložka Prodeje → **C** PDF návody → **D** umístění materiálu.
+Pořadí: **A** naskladnění v jiné jednotce (hotovo) → **B** záložka Prodeje (hotovo) → **C** PDF návody (hotovo) → **D** umístění materiálu.
 Po každé iteraci nasazení a vyzkoušení.
 
 ## A – naskladnění v jiné jednotce (hotovo)

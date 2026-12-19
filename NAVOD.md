@@ -61,3 +61,13 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - Při **vyskladnění produktu** je sbalená sekce „Upravit skutečnou spotřebu": předvyplněno složení × počet kusů (bez rezervy), můžeš přepsat skutečně spotřebované množství v jednotce řádku (0 = nespotřebuje se). Z skladu se odečte zadané množství a náklady se spočítají z reálných dávek (FIFO).
 - Rezerva materiálu už neovlivňuje odečet ani náklady výdeje, jen odhady „lze vyrobit".
 - Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.
+
+## Aktualizace: PDF návody k produktům (iterace C)
+
+- V detailu produktu je nová sekce **Návody (PDF)** a tlačítko „＋ Přidat PDF". Jeden produkt může mít až 10 PDF. Název souboru se převezme z počítače.
+- Největší povolený soubor je **15 MB**. Větší soubor aplikace odmítne hláškou „Soubor má … MB – velikost souboru povoluje stanovený limit 15 MB." a nic se nenahraje. Nahrát jde jen PDF.
+- Soubor se na Disk ukládá beze změny (nekomprimuje se), do složky „Sklad vlny - návody", a sdílí se odkazem stejně jako fotky (kdo má odkaz, vidí ho). Ke každému PDF je „Otevřít" (nová záložka) a „Stáhnout".
+- Produkt s návodem má v seznamu odznak „📄 Návod" a v detailu výrazný fialový pruh „Tento produkt má návod".
+- Smazání návodu odstraní soubor z Disku i ze Sheetu; smazání produktu smaže i jeho návody.
+- Nahrávání vyžaduje připojení (soubor se neukládá do fronty v telefonu). Ve Sheetu vznikne list `Návody` sám, `setup` není potřeba.
+- Nahraď `Core.gs` a `Code.gs` v Apps Scriptu. Udělej novou verzi nasazení. Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři.

@@ -679,3 +679,22 @@ test('salesSummary: zisk = cena - materiál, bez ceny zvlášť, vrácené mimo,
   assert.equal(Core.salesSummary(issues, { from: '2026-12-01' }).rows.length, 1);
   assert.equal(Core.salesSummary(issues, { to: '2026-11-30' }).rows[0].product, 'PR-2');
 });
+
+test('PDF návody: validace souboru, limit 15 MB, název a velikost česky', () => {
+  const MB = 1024 * 1024;
+  assert.equal(Core.MAX_MANUAL_BYTES, 15 * MB);
+  assert.equal(Core.validateManualFile('a.pdf', 15 * MB, 'application/pdf').name, 'a.pdf');
+  const big = Core.validateManualFile('atlas.pdf', 18.4 * MB, 'application/pdf');
+  assert.equal(big.error, 'Soubor má 18,4 MB – velikost souboru povoluje stanovený limit 15 MB.');
+  assert.ok(Core.validateManualFile('a.pdf', 15 * MB + 1).error);
+  assert.ok(Core.validateManualFile('a.docx', 1000, 'application/msword').error);
+  assert.ok(Core.validateManualFile('a.pdf', 0).error);
+  assert.ok(Core.validateManualFile('', 100, 'application/pdf').error);
+  assert.equal(Core.validateManualFile('BEZ-PRIPONY', 100, 'application/pdf').name, 'BEZ-PRIPONY.pdf');
+  assert.equal(Core.manualFileName('C:\\Dokumenty\\Návod.PDF'), 'Návod.PDF');
+  assert.equal(Core.manualFileName('/home/x/ahoj.pdf'), 'ahoj.pdf');
+  assert.ok(Core.manualFileName('x'.repeat(300) + '.pdf').length <= 120);
+  assert.equal(Core.fmtBytes(1258291), '1,2 MB');
+  assert.equal(Core.fmtBytes(350000), '342 kB');
+  assert.equal(Core.fmtBytes(500), '500 B');
+});

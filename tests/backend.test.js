@@ -1327,3 +1327,86 @@ test('výdej produktu s materiálem bez ceny: náklady jsou neúplné a sales to
   assert.equal(s.complete, false);
   assert.equal(s.materialTotal, 20, 'jen oceněná část');
 });
+
+// ===================== PDF návody =====================
+
+const pdfData = (bytes) => 'data:application/pdf;base64,' + Buffer.from(bytes).toString('base64');
+const PDF_OK = pdfData(Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(1000, 1)]));
+
+function productWithManuals() {
+  const ctx = setupProducts();
+  const p = ctx.b.call('productCreate', { name: 'Medvídek', lines: [{ item: ctx.eyes.id, qty: '1' }] }).product;
+  return Object.assign(ctx, { p });
+}
+
+test('návody: nahrání PDF, sdílení odkazem, list Návody a výpis u produktu', () => {
+  const { b, p } = productWithManuals();
+  assert.deepEqual(p.manuals, []);
+  const r = b.call('manualAdd', { id: p.id, name: 'C:\\Dokumenty\\Návod tělo.pdf', data: PDF_OK });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.product.manuals.length, 1);
+  const m = r.product.manuals[0];
+  assert.equal(m.name, 'Návod tělo.pdf', 'cesta se z názvu odstraní');
+  assert.equal(m.size, 1009);
+  const f = b.drive.files[m.file];
+  assert.equal(f.type, 'application/pdf');
+  assert.deepEqual(f.sharing, ['ANYONE_WITH_LINK', 'VIEW']);
+  assert.equal(f.bytes.length, 1009, 'soubor se ukládá beze změny');
+  const rows = b.sheet('Návody').table();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]['ID produktu'], p.id);
+  assert.equal(rows[0]['ID souboru na Disku'], m.file);
+  assert.equal(b.call('state').state.products[0].manuals[0].id, m.id);
+  const second = b.call('manualAdd', { id: p.id, name: 'Druhý.PDF', data: PDF_OK });
+  assert.equal(second.product.manuals.length, 2, 'víc PDF k jednomu produktu');
+  assert.notEqual(second.product.manuals[1].id, m.id);
+});
+
+test('návody: limit 15 MB s hláškou, jen PDF, prázdný soubor, neplatné PDF', () => {
+  const { b, p } = productWithManuals();
+  const big = pdfData(Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(15 * 1024 * 1024)]));
+  const tooBig = b.call('manualAdd', { id: p.id, name: 'velke.pdf', data: big });
+  assert.equal(tooBig.ok, false);
+  assert.match(tooBig.error, /velikost souboru povoluje stanovený limit 15 MB/);
+  const exact = pdfData(Buffer.concat([Buffer.from('%PDF-'), Buffer.alloc(15 * 1024 * 1024 - 5)]));
+  assert.equal(b.call('manualAdd', { id: p.id, name: 'presne.pdf', data: exact }).ok, true, 'přesně 15 MB projde');
+  assert.equal(b.call('manualAdd', { id: p.id, name: 'x.pdf', data: 'data:image/png;base64,AAAA' }).ok, false);
+  assert.equal(b.call('manualAdd', { id: p.id, name: 'x.pdf', data: 'nesmysl' }).ok, false);
+  assert.match(b.call('manualAdd', { id: p.id, name: 'x.pdf', data: pdfData(Buffer.from('není to pdf')) }).error, /není platné PDF/);
+  assert.equal(b.call('manualAdd', { id: p.id, name: 'x.pdf', data: pdfData(Buffer.alloc(0)) }).ok, false);
+  assert.equal(b.call('manualAdd', { id: 'PR-9999', name: 'x.pdf', data: PDF_OK }).ok, false, 'neexistující produkt');
+  assert.equal(b.sheet('Návody').table().length, 1, 'chybné pokusy nic nezapsaly');
+  assert.equal(Object.keys(b.drive.files).length, 1);
+});
+
+test('návody: max. 10 na produkt, smazání návodu i produktu uklidí Disk a list', () => {
+  const { b, p } = productWithManuals();
+  let last;
+  for (let i = 0; i < 10; i++) last = b.call('manualAdd', { id: p.id, name: 'n' + i + '.pdf', data: PDF_OK });
+  assert.equal(last.ok, true);
+  assert.match(b.call('manualAdd', { id: p.id, name: 'moc.pdf', data: PDF_OK }).error, /nejvýš 10/);
+  const first = last.product.manuals[0];
+  const del = b.call('manualDelete', { id: p.id, manual: first.id });
+  assert.equal(del.ok, true);
+  assert.equal(del.product.manuals.length, 9);
+  assert.equal(b.drive.files[first.file].trashed, true);
+  assert.equal(b.call('manualDelete', { id: p.id, manual: first.id }).ok, false, 'už neexistuje');
+  const other = b.call('productCreate', { name: 'Zajíc', lines: [{ item: b.call('state').state.items[0].id, qty: '1' }] }).product;
+  const alien = b.call('manualAdd', { id: other.id, name: 'cizi.pdf', data: PDF_OK }).product.manuals[0];
+  assert.equal(b.call('manualDelete', { id: p.id, manual: alien.id }).ok, false, 'návod jiného produktu nejde smazat přes tento produkt');
+  const files = b.call('state').state.products.find((x) => x.id === p.id).manuals.map((m) => m.file);
+  assert.equal(b.call('productDelete', { id: p.id }).ok, true);
+  files.forEach((f) => assert.equal(b.drive.files[f].trashed, true));
+  assert.equal(b.sheet('Návody').table().filter((r) => r['ID produktu'] === p.id).length, 0);
+  assert.equal(b.sheet('Návody').table().length, 1, 'návod druhého produktu zůstal');
+});
+
+test('návody: starší tabulka bez listu Návody se vytvoří sama, bez nutnosti setup', () => {
+  const { b, p } = productWithManuals();
+  b.ss.sheets = b.ss.sheets.filter((s) => s.name !== 'Návody');
+  b.run('resetCaches_()');
+  const st = b.call('state');
+  assert.equal(st.ok, true, JSON.stringify(st));
+  assert.deepEqual(st.state.products[0].manuals, []);
+  assert.equal(b.call('manualAdd', { id: p.id, name: 'a.pdf', data: PDF_OK }).ok, true);
+});
