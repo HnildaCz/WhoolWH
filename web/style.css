@@ -170,3 +170,11 @@ td.pre { white-space: pre-line; }
 .toast .toast-act { flex: none; border: 0; border-radius: 8px; background: rgba(255,255,255,.18); color: #fff; font: inherit; font-weight: 600; padding: 6px 10px; cursor: pointer; }
 
 .toast { pointer-events: auto; }
+
+/* Nastavení: rozbalovací sekce */
+.sect { margin: 10px 0; }
+.sect > summary { display: flex; align-items: center; font-size: 18px; font-weight: 700; padding: 13px 14px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; list-style: none; }
+.sect > summary::-webkit-details-marker { display: none; }
+.sect > summary::after { content: '▸'; margin-left: auto; color: var(--muted); transition: transform .15s; }
+.sect[open] > summary::after { transform: rotate(90deg); }
+.sect-body { padding-top: 8px; }

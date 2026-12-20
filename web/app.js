@@ -787,8 +787,17 @@
   function renderSettings() {
     var view = $('view');
     clear(view);
-    view.appendChild(locationsCard());
-    view.appendChild(h('h2', { text: 'Kategorie a pole' }));
+    // každá sekce je rozbalovací; po otevření Nastavení je rozbalená jen poslední (stav se nepamatuje mezi návštěvami)
+    var secs = [], body;
+    var sec = function (title) {
+      var inner = h('div', { class: 'sect-body' });
+      var d = h('details', { class: 'sect', 'data-title': title }, h('summary', { text: title }), inner);
+      secs.push(d); view.appendChild(d);
+      return inner;
+    };
+    body = sec('Umístění');
+    body.appendChild(locationsCard());
+    body = sec('Kategorie a pole');
     S.data.categories.forEach(function (c) {
       var card = h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { class: 'grow', text: c.name }), h('span', { class: 'muted small', text: 'stav v ' + c.unit })));
       Core.categoryFields(S.data.fields, c.key, true).forEach(function (f) {
@@ -807,11 +816,11 @@
             if (a) mutate('categoryDelete', { cat: c.key }).then(function () { toast('Kategorie smazána.'); }).catch(function (e) { toast(e.message, 'err'); });
           });
         } })));
-      view.appendChild(card);
+      body.appendChild(card);
     });
-    view.appendChild(h('button', { class: 'btn block', text: '＋ Nová kategorie', onclick: openAddCategory }));
+    body.appendChild(h('button', { class: 'btn block', text: '＋ Nová kategorie', onclick: openAddCategory }));
 
-    view.appendChild(h('h2', { text: 'Seznamy hodnot' }));
+    body = sec('Seznamy hodnot');
     Object.keys(S.data.lists).sort().forEach(function (name) {
       var card = h('div', { class: 'card' }, h('b', { text: listLabel(name) }), h('div', { class: 'spacer' }));
       S.data.lists[name].forEach(function (v) {
@@ -823,30 +832,35 @@
         } })));
       });
       card.appendChild(h('button', { class: 'btn small', text: '＋ Přidat', onclick: function () { openAddListValue(name); } }));
-      view.appendChild(card);
+      body.appendChild(card);
     });
 
-    view.appendChild(h('h2', { text: 'Práce a materiál' }));
+    body = sec('Práce a materiál');
     var rateIn = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(S.data.settings.rate || 0, 2), 'aria-label': 'Hodinová sazba' });
     var reserveIn = h('input', { type: 'text', inputmode: 'decimal', value: Core.fmt(reservePct(), 2), 'aria-label': 'Rezerva materiálu' });
     var rateErr = h('div', {});
     var rateBtn = h('button', { class: 'btn primary', text: 'Uložit', onclick: function () {
       act(rateBtn, rateErr, 'settingsSet', { rate: rateIn.value, reserve: reserveIn.value }).then(function (r) { if (r) toast('Nastavení uloženo.'); });
     } });
-    view.appendChild(h('div', { class: 'card' },
+    body.appendChild(h('div', { class: 'card' },
       h('label', { class: 'f' }, h('span', { text: 'Výchozí hodinová sazba (Kč / hod)' }), rateIn),
       h('div', { class: 'muted small', text: 'Platí pro všechny produkty, u konkrétního produktu ji lze přepsat.' }),
       h('label', { class: 'f' }, h('span', { text: 'Rezerva materiálu u vlny a výplně (%)' }), reserveIn),
       h('div', { class: 'muted small', text: 'O tolik víc vlny a výplně se počítá na každý produkt do nákladů a do počtu vyrobitelných kusů. Odpis ze skladu při vyskladnění zůstává přesný.' }),
       rateErr, rateBtn));
 
-    view.appendChild(h('h2', { text: 'Aplikace' }));
-    view.appendChild(h('div', { class: 'card' },
+    body = sec('Aplikace');
+    body.appendChild(h('div', { class: 'card' },
       h('div', { class: 'muted small', text: 'Přihlášen do ' + new Date(S.expires).toLocaleDateString('cs-CZ') + (queue.length ? ' · ve frontě ' + queue.length : '') }),
       h('div', { class: 'spacer' }),
       h('a', { class: 'btn', href: 'manual.pdf', target: '_blank', rel: 'noopener', text: '📖 Zobrazit manuál' }),
       h('div', { class: 'spacer' }),
       h('button', { class: 'btn', text: 'Odhlásit', onclick: logout })));
+    if (!S.setOpen) { S.setOpen = {}; S.setOpen[secs[secs.length - 1].getAttribute('data-title')] = true; }
+    secs.forEach(function (d) {
+      d.open = !!S.setOpen[d.getAttribute('data-title')];
+      d.addEventListener('toggle', function () { S.setOpen[d.getAttribute('data-title')] = d.open; });
+    });
   }
 
   function textPrompt(title, label, initial, okLabel) {
@@ -2514,7 +2528,7 @@
 
   function init() {
     Array.prototype.forEach.call($('nav').querySelectorAll('button'), function (b) {
-      b.addEventListener('click', function () { S.screen = b.getAttribute('data-screen'); renderView(); window.scrollTo(0, 0); });
+      b.addEventListener('click', function () { var sc = b.getAttribute('data-screen'); if (sc !== S.screen) S.setOpen = null; S.screen = sc; renderView(); window.scrollTo(0, 0); });
     });
     $('btn-refresh').addEventListener('click', function () { drain(); refresh(false); });
     var m = /[#&]u=([^&]+)/.exec(location.hash || '');

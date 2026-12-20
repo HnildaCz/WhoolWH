@@ -65,6 +65,13 @@ def lab(page, text):
     return m.locator('label.f', has_text=text).locator('input, select').first
 
 
+def open_settings(page):
+    """Otevře Nastavení a rozbalí všechny sekce (ve výchozím stavu je rozbalená jen poslední)."""
+    page.click('nav button[data-screen=nastaveni]')
+    page.locator('details.sect').first.wait_for()
+    page.evaluate("document.querySelectorAll('details.sect').forEach(d => { d.open = true; })")
+
+
 def card_p(page, text):
     return page.locator('.card.item', has_text=text).first
 
@@ -319,10 +326,33 @@ def _(page, **k):
     page.screenshot(path=os.path.join(OUT, '06-historie.png'))
 
 
+@step('nastavení: sekce jsou rozbalovací, výchozí je rozbalená jen poslední, stav se nepamatuje')
+def _(page, **k):
+    def states():
+        return page.evaluate("Array.from(document.querySelectorAll('details.sect')).map(d => d.open)")
+    page.click('nav button[data-screen=nastaveni]')
+    page.locator('details.sect').first.wait_for()
+    titles = page.evaluate("Array.from(document.querySelectorAll('details.sect')).map(d => d.dataset.title)")
+    assert titles == ['Umístění', 'Kategorie a pole', 'Seznamy hodnot', 'Práce a materiál', 'Aplikace'], titles
+    assert states() == [False, False, False, False, True], states()
+    expect(page.locator('a', has_text='Zobrazit manuál')).to_be_visible()
+    expect(page.locator('#loccard')).not_to_be_visible()
+    page.locator('details.sect > summary', has_text='Seznamy hodnot').click()       # další jde rozbalit, poslední zůstává
+    page.locator('details.sect > summary', has_text='Umístění').click()
+    assert states() == [True, False, True, False, True], states()
+    expect(page.locator('#loccard')).to_be_visible()
+    page.locator('details.sect > summary', has_text='Aplikace').click()             # i poslední jde sbalit
+    assert states() == [True, False, True, False, False], states()
+    page.click('nav button[data-screen=sklad]')                                      # po návratu zase výchozí stav
+    page.click('nav button[data-screen=nastaveni]')
+    page.locator('details.sect').first.wait_for()
+    assert states() == [False, False, False, False, True], states()
+
+
 @step('nastavení: nové pole v kategorii a nová kategorie')
 def _(page, base, **k):
-    page.click('nav button[data-screen=nastaveni]')
-    expect(page.locator('h2', has_text='Kategorie a pole')).to_be_visible()
+    open_settings(page)
+    expect(page.locator('details.sect > summary', has_text='Kategorie a pole')).to_be_visible()
     page.locator('.card', has_text='Vlna').locator('button:has-text("＋ Přidat pole")').first.click()
     page.locator('.modal').last.locator('label.f', has_text='Název pole').locator('input').fill('Složení')
     page.locator('.modal').last.locator('button:has-text("Přidat pole")').click()
@@ -375,7 +405,7 @@ def _(page, context, base, **k):
 
 @step('krok 2: nastavení hodinové sazby a příprava materiálu')
 def _(page, **k):
-    page.click('nav button[data-screen=nastaveni]')
+    open_settings(page)
     page.fill('input[aria-label="Hodinová sazba"]', '100')
     page.click('button:has-text("Uložit"):not(:has-text("Uložit změny"))')
     expect(page.locator('.toast', has_text='Nastavení uloženo')).to_be_visible()
@@ -645,7 +675,7 @@ def _(page, base, **k):
 
 @step('krok D: umístění – správa seznamu v nastavení, neprázdné místo nejde smazat')
 def _(page, base, **k):
-    page.locator('nav#nav button[data-screen="nastaveni"]').click()
+    open_settings(page)
     card = page.locator('#loccard')
     expect(card).to_contain_text('Skříň obývák')
     expect(card.locator('.locset').first).to_contain_text('hlavní umístění')
@@ -932,7 +962,7 @@ def _(page, base, **k):
 @step('produkt, který nejde vyrobit: v seznamu i v detailu je vidět, co chybí (mám x z y)')
 def _(page, base, **k):
     # oči mají vlastní pole „Kde je uloženo“ s hodnotou box 2; ve výpisu chybějícího materiálu se nesmí objevit
-    page.click('nav button[data-screen=nastaveni]')
+    open_settings(page)
     page.locator('.card', has_text='Oči').locator('button:has-text("＋ Přidat pole")').first.click()
     page.locator('.modal').last.locator('label.f', has_text='Název pole').locator('input').fill('Kde je uloženo')
     page.locator('.modal').last.locator('button:has-text("Přidat pole")').click()
@@ -973,7 +1003,7 @@ def _(page, base, **k):
 
 @step('Nastavení: odkaz „Zobrazit manuál“ otevírá PDF manuál')
 def _(page, base, **k):
-    page.click('nav button[data-screen=nastaveni]')
+    open_settings(page)
     link = page.locator('a', has_text='Zobrazit manuál')
     expect(link).to_be_visible()
     expect(link).to_have_attribute('href', 'manual.pdf')

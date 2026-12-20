@@ -132,3 +132,9 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - **Složení produktu:** materiály se ve složení a nákladech, při vyskladnění produktu (Odkud vzít materiál, Skutečná spotřeba) i v historii verzí uvádějí s typem (kategorií) před názvem, například „Oči · černá · kulaté“.
 - **Nová hodnota z hledání:** když se ve výběru s hledáním (například Barva) nenajde zadaný text, nabídne se nahoře tlačítko „＋ Založit „…““. Po potvrzení „Opravdu chcete založit novou hodnotu „…“?“ (Ano, založit / Ne) se hodnota uloží do seznamu (akce `listAdd`), předvybere se u položky a okno hledání se zavře. Při přesné shodě s existující hodnotou se tlačítko nenabízí.
 - Jen frontend, Apps Script se nemění. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v20).
+
+## Aktualizace: rozbalovací sekce v Nastavení
+
+- Nastavení je rozdělené do sekcí Umístění, Kategorie a pole, Seznamy hodnot, Práce a materiál a Aplikace. Každá se rozbalí a sbalí klepnutím na nadpis, rozbaleno jich může být víc najednou.
+- Po otevření Nastavení je rozbalená vždy jen poslední sekce (Aplikace). Rozbalení se nepamatuje mezi návštěvami (po přepnutí na jiný panel a zpět je zase výchozí stav). Při změně uvnitř Nastavení (přidání hodnoty apod.) zůstanou sekce tak, jak jsou.
+- Jen frontend, Apps Script se nemění. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v21).
