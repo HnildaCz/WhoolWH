@@ -40,10 +40,14 @@
     del: function (k) { try { localStorage.removeItem(k); } catch (e) { /* nic */ } }
   };
 
-  function toast(msg, kind) {
-    var t = h('div', { class: 'toast' + (kind === 'err' ? ' err' : ''), text: msg });
+  function toast(msg, kind, action) {
+    var t = h('div', { class: 'toast' + (kind === 'err' ? ' err' : '') }, h('span', { text: msg }));
+    var drop = function () { if (t.parentNode) t.parentNode.removeChild(t); };
+    if (action) {
+      t.appendChild(h('button', { type: 'button', class: 'toast-act', text: action.label, onclick: function () { drop(); action.onclick(); } }));
+    }
     $('toasts').appendChild(t);
-    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, kind === 'err' ? 6000 : 3000);
+    setTimeout(drop, kind === 'err' ? 6000 : (action ? 8000 : 3000));
   }
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -556,7 +560,7 @@
     view.appendChild(chips); view.appendChild(filters); view.appendChild(low);
     view.appendChild(h('div', { id: 'totals', class: 'totals' }));
     view.appendChild(h('div', { id: 'list' }));
-    view.appendChild(h('button', { class: 'fab', 'aria-label': 'Nová položka', title: 'Nová položka', text: '＋', onclick: function () { openCreate(); } }));
+    view.appendChild(h('button', { class: 'fab left', 'aria-label': 'Nová položka', title: 'Nová položka', text: '＋', onclick: function () { openCreate(); } }));
     renderList();
   }
 
@@ -607,7 +611,9 @@
         h('div', { class: 'sub' }, h('span', { class: 'tag', text: cat ? cat.name : it.cat }), itemSub(it)),
         extra.length ? h('div', { class: 'sub', text: extra.join(' · ') }) : null),
       h('div', { class: 'qty' }, h('b', { text: Core.fmt(it.stav, unitOf(it) !== 'ks' ? 1 : 2) }), h('div', { class: 'sub', text: unitOf(it) }),
-        Core.isLow(it) ? h('div', { class: 'sub neg', text: 'nízký stav' }) : null));
+        Core.isLow(it) ? h('div', { class: 'sub neg', text: 'nízký stav' }) : null),
+      h('button', { type: 'button', class: 'quick-add', 'aria-label': 'Rychle naskladnit: ' + itemTitle(it), text: '＋',
+        onclick: function (e) { e.stopPropagation(); openReceive(it, { quick: true }); } }));
   }
 
   // ---------- Historie ----------
@@ -1449,7 +1455,8 @@
     return api;
   }
 
-  function openReceive(it) {
+  function openReceive(it, opts) {
+    var quick = !!(opts && opts.quick);
     var unit = unitOf(it);
     var choices = Core.unitsOf(it, unit);
     var cur = unit;
@@ -1494,6 +1501,16 @@
         act(btn, err, 'receive', fields).then(function (r) {
           if (!r) return;
           m.close();
+          if (quick) {
+            toast(r.queued ? 'Naskladnění čeká na odeslání.' : 'Naskladněno ' + Core.fmt(q.qty, 3) + ' ' + unit + ': ' + itemTitle(it), undefined, r.queued ? null : {
+              label: 'Vrátit zpět',
+              onclick: function () {
+                mutate('undo', { id: it.id }).then(function (u) { if (u) toast(u.queued ? 'Vrácení čeká na odeslání.' : 'Naskladnění vráceno.'); })
+                  .catch(function (e) { toast(e.message || 'Vrácení se nezdařilo.', 'err'); });
+              }
+            });
+            return;
+          }
           S.flash = { id: it.id, text: r.queued ? 'Naskladnění čeká na odeslání.' : 'Naskladněno ' + Core.fmt(q.qty, 3) + ' ' + unit + '.' };
           refreshDetail();
         });
@@ -1515,9 +1532,13 @@
       body.appendChild(picker.node);
       body.appendChild(h('label', { class: 'f' }, priceLabel, price));
       body.appendChild(info);
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Datum nákupu' }), date));
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Dodavatel (nepovinné)' }), supplier));
-      body.appendChild(h('label', { class: 'f' }, h('span', { text: 'Poznámka (nepovinné)' }), note));
+      var more = [
+        h('label', { class: 'f' }, h('span', { text: 'Datum nákupu' }), date),
+        h('label', { class: 'f' }, h('span', { text: 'Dodavatel (nepovinné)' }), supplier),
+        h('label', { class: 'f' }, h('span', { text: 'Poznámka (nepovinné)' }), note)
+      ];
+      if (quick) body.appendChild(h('details', { class: 'actual' }, h('summary', { text: 'Další možnosti (datum, dodavatel, poznámka)' }), more));
+      else more.forEach(function (x) { body.appendChild(x); });
       body.appendChild(err); body.appendChild(btn);
       upd();
       setTimeout(function () { qty.focus(); }, 50);

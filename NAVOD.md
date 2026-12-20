@@ -95,3 +95,11 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - PDF se nahrají hned po vytvoření produktu (průběh „Nahrávám návod 1 z N…"). Když se některé nenahraje, produkt zůstane vytvořený a aplikace napíše které soubory přidat v detailu.
 - Offline se produkt uloží do fronty a PDF je potřeba přidat v jeho detailu po odeslání (PDF vyžadují připojení).
 - Jen frontend: v Apps Scriptu se nic nemění. Nahraj `web/`, aplikaci v telefonu zavři a znovu otevři (cache v12).
+
+## Aktualizace: rychlé naskladnění ze seznamu
+
+- Každá karta v záložce Sklad má vpravo tlačítko ＋ (vlastní sloupec oddělený čárou). Otevře dialog Naskladnit rovnou ze seznamu, bez otevírání detailu. Klepnutí na zbytek karty dál otevře detail.
+- Dialog je stejný jako v detailu, jen datum, dodavatel a poznámka jsou sbalené pod „Další možnosti". Cena je vždy prázdná a zadává ji uživatel. Umístění je předvyplněné hlavním místem.
+- Po uložení se ukáže potvrzení „Naskladněno … " s tlačítkem „Vrátit zpět" (platí asi 8 s, pak je Vrátit poslední operaci v detailu). Hledaný text a filtry v seznamu zůstanou.
+- Jen frontend. Nahraj `web/`, aplikaci zavři a znovu otevři (cache v14).
+- Kulaté tlačítko ＋ (nová položka) je ve Skladu vlevo dole, aby nepřekrývalo ＋ na kartách. Pod seznamem je rezerva, takže poslední karta jde vždy odrolovat nad spodní lištu.

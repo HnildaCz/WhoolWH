@@ -73,6 +73,8 @@ label.chk input { width: auto; }
   position: fixed; right: 16px; bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom)); z-index: 15; width: 56px; height: 56px; border-radius: 50%;
   background: var(--brand); color: #fff; font-size: 30px; border: 0; box-shadow: 0 4px 14px rgba(0,0,0,.25); cursor: pointer;
 }
+.fab.left { right: auto; left: 16px; }
+#list, #plist { padding-bottom: 84px; }
 .empty { text-align: center; color: var(--muted); padding: 30px 10px; }
 
 table.kv { width: 100%; border-collapse: collapse; }
@@ -156,3 +158,11 @@ td.pre { white-space: pre-line; }
 .selrow { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: #fff; padding: 13px 14px; font: inherit; font-size: 16px; cursor: pointer; }
 .selrow:last-child { border-bottom: 0; }
 .selrow.on { background: #efe9fb; font-weight: 600; }
+
+/* rychlé naskladnění ze seznamu */
+.item .quick-add { flex: none; align-self: stretch; width: 54px; margin: -12px -12px -12px 0; border: 0; border-left: 1px solid var(--line); border-radius: 0 var(--radius) var(--radius) 0; background: #f4f0fc; color: var(--brand); font-size: 28px; line-height: 1; cursor: pointer; }
+.item .quick-add:active { background: #e6dcfa; }
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast .toast-act { flex: none; border: 0; border-radius: 8px; background: rgba(255,255,255,.18); color: #fff; font: inherit; font-weight: 600; padding: 6px 10px; cursor: pointer; }
+
+.toast { pointer-events: auto; }

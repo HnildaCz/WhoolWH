@@ -797,6 +797,32 @@ def _(page, base, **k):
     expect(card_p(page, 'Jen návod')).to_contain_text('bez materiálu')
 
 
+@step('rychlé naskladnění tlačítkem ＋ na kartě v seznamu: hledání zůstane, jde vrátit zpět')
+def _(page, base, **k):
+    expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
+    page.click('nav button[data-screen=sklad]')
+    page.fill('input[type=search]', 'kulate')
+    expect(page.locator('.card.item')).to_have_count(1)
+    c = page.locator('.card.item').first
+    before = len([r for r in table(base, 'Dávky')])
+    c.locator('button.quick-add').click()
+    q = page.locator('.modal').last
+    expect(q).to_contain_text('Naskladnit')
+    expect(q.locator('details.actual')).to_have_count(1)
+    expect(q.locator('input[type=date]')).to_be_hidden()
+    q.locator('input[aria-label="Množství"]').fill('5')
+    q.locator('input[aria-label="Cena"]').fill('3')
+    q.locator('button.primary:has-text("Naskladnit")').click()
+    expect(page.locator('#toasts .toast')).to_contain_text('Naskladněno 5 ks')
+    assert len(table(base, 'Dávky')) == before + 1
+    assert page.locator('input[type=search]').input_value() == 'kulate', 'hledaný text zůstal'
+    expect(page.locator('.card.item')).to_have_count(1)
+    page.locator('#toasts .toast-act', has_text='Vrátit zpět').click()
+    expect(page.locator('#toasts .toast')).to_contain_text('Naskladnění vráceno')
+    page.fill('input[type=search]', '')
+    expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
+
+
 @step('po vypršení přihlášení (server +8 dní) apka vyžádá nové přihlášení')
 def _(page, base, **k):
     for _ in range(5):  # zavřít případná otevřená okna z předchozích kroků
