@@ -126,3 +126,9 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - V pruhu „Chybí …“ (seznam produktů i detail) je název ve tvaru typ + textová pole, například „Oči · zelená · oválné“. Pole „Kde je uloženo“ se tu nezobrazuje. Řádek je proklik na chybějící položku.
 - Jen frontend. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v19). Apps Script se nemění.
 - Doplnění (v19): do názvu se přidávají i rozměry (Velikost, Šířka, Délka…), například „Oči · černá · 10 mm · kulaté“. Hmotnost klubka a návin se nepřidávají.
+
+## Aktualizace: typ ve složení produktu a založení hodnoty z hledání
+
+- **Složení produktu:** materiály se ve složení a nákladech, při vyskladnění produktu (Odkud vzít materiál, Skutečná spotřeba) i v historii verzí uvádějí s typem (kategorií) před názvem, například „Oči · černá · kulaté“.
+- **Nová hodnota z hledání:** když se ve výběru s hledáním (například Barva) nenajde zadaný text, nabídne se nahoře tlačítko „＋ Založit „…““. Po potvrzení „Opravdu chcete založit novou hodnotu „…“?“ (Ano, založit / Ne) se hodnota uloží do seznamu (akce `listAdd`), předvybere se u položky a okno hledání se zavře. Při přesné shodě s existující hodnotou se tlačítko nenabízí.
+- Jen frontend, Apps Script se nemění. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v20).

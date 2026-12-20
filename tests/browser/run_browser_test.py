@@ -43,6 +43,7 @@ def table(base, name):
     return json.loads(http_get(base + '/__table?name=' + urllib.request.quote(name)))
 
 
+LISTS_SHEET = 'Číselníky'
 steps = []
 
 
@@ -429,6 +430,8 @@ def _(page, **k):
     expect(modal(page)).to_contain_text('Náklady celkem')
     expect(modal(page)).to_contain_text('229 Kč')
     expect(modal(page)).to_contain_text('+10 % rezerva')
+    expect(modal(page).locator('table.kv td', has_text=re.compile(r'^Vlna · '))).to_have_count(1)   # typ (kategorie) před názvem
+    expect(modal(page).locator('table.kv td', has_text=re.compile(r'^Oči · '))).to_have_count(1)
     expect(modal(page)).to_contain_text('lze vyrobit: 7 ks')
     expect(modal(page).locator('.photos img')).to_have_count(1)
     page.screenshot(path=os.path.join(OUT, '09-detail-produktu.png'))
@@ -828,13 +831,47 @@ def _(page, **k):
     n_all = pick.locator('.selrow').count()
     assert n_all > 8, n_all
     pick.locator('input[aria-label="Hledat ve výběru"]').fill('cer')   # bez diakritiky: černá, červená
-    expect(pick.locator('.selrow:not([data-value=""]):not([data-value="__new__"])')).to_have_count(2)
+    expect(pick.locator('.selrow:not(.selnew):not([data-value=""]):not([data-value="__new__"])')).to_have_count(2)
     pick.locator('input[aria-label="Hledat ve výběru"]').fill('zzzz')
     expect(pick.locator('.empty')).to_contain_text('Nic nenalezeno')
     pick.locator('input[aria-label="Hledat ve výběru"]').fill('cerv')
     pick.locator('.selrow[data-value="červená"]').click()
     expect(page.locator('.modal [aria-label="Hledat ve výběru"]')).to_have_count(0)
     expect(lab(page, 'Barva')).to_have_value('červená')
+    modal(page).locator('.modal-head button').click()
+
+
+@step('výběr s vyhledáváním: neexistující hodnotu jde po potvrzení rovnou založit a předvybrat')
+def _(page, base, **k):
+    page.click('nav button[data-screen=sklad]')
+    page.click('button.fab')
+    lab(page, 'Kategorie').select_option('vlna')
+    lab(page, 'Barva').click()
+    pick = page.locator('.modal').last
+    search = pick.locator('input[aria-label="Hledat ve výběru"]')
+    search.fill('černo-zlatá')
+    expect(pick.locator('.selnew')).to_have_text('＋ Založit „černo-zlatá“')
+    pick.locator('.selnew').click()
+    expect(modal(page)).to_contain_text('Opravdu chcete založit novou hodnotu „černo-zlatá“?')
+    modal(page).locator('button:has-text("Ne")').click()   # ne: nic se nezaloží, okno hledání zůstává
+    expect(page.locator('.modal [aria-label="Hledat ve výběru"]')).to_have_count(1)
+    assert not [r for r in table(base, LISTS_SHEET) if 'černo-zlatá' in r.values()]
+    page.locator('.modal').last.locator('.selnew').click()
+    modal(page).locator('button:has-text("Ano, založit")').click()
+    expect(page.locator('.modal [aria-label="Hledat ve výběru"]')).to_have_count(0)   # okno hledání se zavřelo
+    expect(lab(page, 'Barva')).to_have_value('černo-zlatá')
+    assert [r for r in table(base, LISTS_SHEET) if 'černo-zlatá' in r.values()]      # na serveru je
+    modal(page).locator('.modal-head button').click()
+    page.click('button.fab')
+    lab(page, 'Kategorie').select_option('vlna')
+    lab(page, 'Barva').click()
+    pick = page.locator('.modal').last
+    pick.locator('input[aria-label="Hledat ve výběru"]').fill('zlat')
+    expect(pick.locator('.selrow[data-value="černo-zlatá"]')).to_have_count(1)         # hodnota je trvale v seznamu
+    expect(pick.locator('.selnew')).to_have_count(1)                                     # „zlat“ přesně neodpovídá, nabídka ＋ zůstává
+    pick.locator('input[aria-label="Hledat ve výběru"]').fill('černo-zlatá')
+    expect(pick.locator('.selnew')).to_have_count(0)                                     # přesná shoda: už se nenabízí
+    page.keyboard.press('Escape')
     modal(page).locator('.modal-head button').click()
 
 

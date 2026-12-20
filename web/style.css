@@ -161,6 +161,7 @@ td.pre { white-space: pre-line; }
 .selrow { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: #fff; padding: 13px 14px; font: inherit; font-size: 16px; cursor: pointer; }
 .selrow:last-child { border-bottom: 0; }
 .selrow.on { background: #efe9fb; font-weight: 600; }
+.selrow.selnew { color: var(--brand); font-weight: 600; background: #f6f2ff; }
 
 /* rychlé naskladnění ze seznamu */
 .item .quick-add { flex: none; align-self: stretch; width: 54px; margin: -12px -12px -12px 0; border: 0; border-left: 1px solid var(--line); border-radius: 0 var(--radius) var(--radius) 0; background: #f4f0fc; color: var(--brand); font-size: 28px; line-height: 1; cursor: pointer; }

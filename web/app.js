@@ -344,6 +344,23 @@
           }));
         });
         if (t && !matched) list.insertBefore(h('div', { class: 'empty', text: 'Nic nenalezeno.' }), list.firstChild);
+        // hodnota, která v seznamu není: nabídnout rychlé založení (jen u výběrů, které umí přidat novou hodnotu)
+        var typed = q.value.trim();
+        if (typed && typeof sel._createValue === 'function' && !opts.some(function (o) { return Core.fold(o.text) === t; })) {
+          list.insertBefore(h('button', {
+            type: 'button', class: 'selrow selnew', 'data-new': '1', text: '＋ Založit „' + typed + '“',
+            onclick: function () { confirmCreate(typed); }
+          }), list.firstChild);
+        }
+      };
+      var confirmCreate = function (v) {
+        if (v.length > 60) { toast('Hodnota může mít nejvýš 60 znaků.', 'err'); return; }
+        choose('Založit novou hodnotu?', 'Opravdu chcete založit novou hodnotu „' + v + '“?', [
+          { label: 'Ano, založit', value: 'y', cls: 'primary' }, { label: 'Ne', value: null }]).then(function (a) {
+          if (!a) return;
+          m.close();
+          sel._createValue(v);
+        });
       };
       q.addEventListener('input', draw);
       body.appendChild(q);
@@ -850,16 +867,20 @@
 
   function openAddListValue(list, after) {
     textPrompt('Nová hodnota', 'Hodnota', '', 'Přidat').then(function (v) {
-      if (!v) return;
-      var cur = S.data.lists[list] || [];
-      if (!cur.some(function (x) { return Core.fold(x) === Core.fold(v); })) { S.data.lists[list] = cur.concat([v]); saveCache(); }
-      mutate('listAdd', { list: list, value: v }).then(function (res) {
-        var val = res && res.value ? res.value : v;
-        if (after) after(val);
-        renderView();
-      }).catch(function (e) { toast(e.message, 'err'); });
-      if (after) after(v);
+      if (v) addListValue(list, v, after);
     });
+  }
+
+  // založí hodnotu v seznamu (hned lokálně, na server odešle); after(hodnota) ji předvybere ve formuláři
+  function addListValue(list, v, after) {
+    var cur = S.data.lists[list] || [];
+    if (!cur.some(function (x) { return Core.fold(x) === Core.fold(v); })) { S.data.lists[list] = cur.concat([v]); saveCache(); }
+    mutate('listAdd', { list: list, value: v }).then(function (res) {
+      var val = res && res.value ? res.value : v;
+      if (after) after(val);
+      renderView();
+    }).catch(function (e) { toast(e.message, 'err'); });
+    if (after) after(v);
   }
 
   // další jednotky kategorie (převod přes číselné pole položky)
@@ -986,6 +1007,9 @@
         };
         input = h('select', {});
         build(input);
+        input._createValue = function (v) {
+          addListValue(f.list, v, function (val) { cur = val; build(input); input.value = val; if (onChange) onChange(); });
+        };
         input.addEventListener('change', function () {
           if (input.value === '__new__') {
             input.value = cur === '__new__' ? '' : (cur || '');
@@ -1844,9 +1868,14 @@
     return Core.productCost(p, itemsMap(), batchesMap(), unitsMap(), S.data.settings.rate || 0, reservePct());
   }
 
+  // řádek složení produktu: typ (kategorie) před názvem, např. „Oči · černá · kulaté“
   function lineLabel(l) {
     var it = byId(l.item);
-    return it ? itemTitle(it) : '(smazaná položka ' + l.item + ')';
+    if (!it) return '(smazaná položka ' + l.item + ')';
+    var c = catOf(it.cat);
+    var type = c ? c.name : it.cat;
+    var title = itemTitle(it);
+    return title === type ? title : type + ' \u00b7 ' + title;
   }
 
   function qtyText(l) { return Core.fmt(l.qty, 3) + ' ' + l.unit; }
