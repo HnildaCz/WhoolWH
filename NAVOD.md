@@ -138,3 +138,10 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - Nastavení je rozdělené do sekcí Umístění, Kategorie a pole, Seznamy hodnot, Práce a materiál a Aplikace. Každá se rozbalí a sbalí klepnutím na nadpis, rozbaleno jich může být víc najednou.
 - Po otevření Nastavení je rozbalená vždy jen poslední sekce (Aplikace). Rozbalení se nepamatuje mezi návštěvami (po přepnutí na jiný panel a zpět je zase výchozí stav). Při změně uvnitř Nastavení (přidání hodnoty apod.) zůstanou sekce tak, jak jsou.
 - Jen frontend, Apps Script se nemění. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v21).
+
+## Aktualizace: mazání polí a hodnot s kontrolou použití
+
+- **Smazat pole:** v Nastavení, Kategorie a pole, je u každého pole vedle „Upravit“ tlačítko „Smazat“ s potvrzením „Smazat pole?“ (nová akce `fieldDelete`). Smaže se jen řádek pole, sloupec v listu Položky zůstane.
+- **Odebrat hodnotu:** ✕ u hodnoty v Seznamech hodnot teď nejdřív zkontroluje použití.
+- **Použité se nesmaže:** pole nejde smazat, když má hodnotu aspoň jedna položka, když je poslední v kategorii nebo když se používá pro přepočet jednotek. Hodnota nejde odebrat, když ji má některá položka nebo je výchozí u pole. Aplikace ukáže okno „Rozumím“ s výpisem až tří položek a počtem dalších.
+- Mění se i Apps Script: v Apps Scriptu nahraď `Core.gs` a `Code.gs` a vytvoř novou verzi nasazení. Pak nahraj `web/` a aplikaci zavři a znovu otevři (cache v22).

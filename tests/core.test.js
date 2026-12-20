@@ -777,3 +777,26 @@ test('shortage: co chybí na další kus, jen když nejde vyrobit žádný', () 
   // řádek bez položky se přeskočí
   assert.deepEqual(Core.shortage({ lines: [{ item: 'P-9999', qty: 1, unit: 'ks' }] }, ITEMS, UNITS), []);
 });
+
+test('fieldDeleteProblem: poslední pole, alts, použité pole a volné pole', () => {
+  const cats = [{ key: 'a', name: 'A', alts: [{ unit: 'g', field: 'hm' }] }];
+  const fields = [
+    { cat: 'a', key: 'x', name: 'X', type: 'text', visible: true, order: 1 },
+    { cat: 'a', key: 'hm', name: 'Hm', type: 'cislo', visible: true, order: 2 },
+    { cat: 'a', key: 'y', name: 'Y', type: 'text', visible: true, order: 3 }
+  ];
+  const items = [{ id: 'P1', cat: 'a', vals: { x: 'ahoj', hm: '', y: '' } }];
+  assert.match(Core.fieldDeleteProblem(fields[0], items, cats, fields), /se používá u položek \(1\)/);
+  assert.match(Core.fieldDeleteProblem(fields[1], items, cats, fields), /přepočtu jednotek/);
+  assert.equal(Core.fieldDeleteProblem(fields[2], items, cats, fields), '');
+  assert.match(Core.fieldDeleteProblem(fields[0], items, cats, [fields[0]]), /poslední pole/);
+});
+
+test('listValueDeleteProblem: použitá nebo výchozí hodnota se nesmí odebrat', () => {
+  const cats = [{ key: 'a', name: 'A' }];
+  const fields = [{ cat: 'a', key: 'x', name: 'X', type: 'vyber', list: 'l', def: 'dva', visible: true }];
+  const items = [{ id: 'P1', cat: 'a', vals: { x: 'Jedna' } }, { id: 'P2', cat: 'a', vals: { x: 'jedna' } }];
+  assert.match(Core.listValueDeleteProblem('l', 'jedna', items, fields, cats), /se používá u položek \(2\)/);
+  assert.match(Core.listValueDeleteProblem('l', 'dva', items, fields, cats), /výchozí/);
+  assert.equal(Core.listValueDeleteProblem('l', 'tři', items, fields, cats), '');
+});

@@ -196,6 +196,7 @@ function dispatch_(req) {
     case 'fieldNew': return fieldNew_(req);
     case 'fieldEdit': return fieldEdit_(req);
     case 'listAdd': return listAdd_(req);
+    case 'fieldDelete': return fieldDelete_(req);
     case 'listRemove': return listRemove_(req);
     case 'productCreate': return productCreate_(req);
     case 'productUpdate': return productUpdate_(req);
@@ -1693,6 +1694,18 @@ function fieldEdit_(req) {
   return Object.assign({ ok: true }, configOut_());
 }
 
+function fieldDelete_(req) {
+  const fields = readFields_();
+  const fd = fields.filter(function (x) { return x.cat === req.cat && x.key === req.key; })[0];
+  if (!fd) throw new Error('Pole neexistuje.');
+  const problem = Core.fieldDeleteProblem(fd, readItems_(), readCategories_(), fields);
+  if (problem) throw new Error(problem);
+  sheet_(SH.FIELDS).deleteRow(fd.row);
+  configChanged_();
+  _items = null;
+  return Object.assign({ ok: true }, configOut_());
+}
+
 function listArg_(name) {
   const l = Core.str(name);
   if (!/^[A-Za-z0-9_]{1,60}$/.test(l)) throw new Error('Neplatný seznam.');
@@ -1719,6 +1732,8 @@ function listAdd_(req) {
 function listRemove_(req) {
   const list = listArg_(req.list);
   const value = Core.str(req.value);
+  const problem = Core.listValueDeleteProblem(list, value, readItems_(), readFields_(), readCategories_());
+  if (problem) throw new Error(problem);
   const sh = sheet_(SH.LISTS);
   const rows = readRows_(SH.LISTS, 3);
   let removed = 0;

@@ -1772,3 +1772,25 @@ test('produkt bez materiálu: jde založit víc a přidat návod, ale nevysklad�
   assert.equal(upd.ok, true, JSON.stringify(upd));
   assert.equal(ctx.b.call('productIssue', { id: a.product.id, pieces: '1' }).ok, true, 'po přidání materiálu už jde vyskladnit');
 });
+
+test('smazání pole: použité a poslední se odmítne, nepoužité zmizí z Pole', () => {
+  const b = fresh();
+  mkVlna(b);
+  b.call('fieldNew', { cat: 'vlna', name: 'Složení', type: 'text' });
+  assert.match(b.call('fieldDelete', { cat: 'vlna', key: 'neni' }).error, /neexistuje/);
+  assert.match(b.call('fieldDelete', { cat: 'vlna', key: 'barva' }).error, /se používá u položek \(1\)/);
+  const before = b.call('state').state.fields.length;
+  const r = b.call('fieldDelete', { cat: 'vlna', key: 'slozeni' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.fields.length, before - 1);
+  assert.ok(!r.fields.some((f) => f.cat === 'vlna' && f.key === 'slozeni'));
+});
+
+test('odebrání použité hodnoty ze seznamu se odmítne a vypíše, kde se používá', () => {
+  const b = fresh();
+  b.call('listAdd', { list: 'barva_vlna', value: 'bílá' });
+  mkVlna(b);
+  const r = b.call('listRemove', { list: 'barva_vlna', value: 'bílá' });
+  assert.match(r.error || '', /se používá u položek \(1\)/);
+  assert.ok(b.call('state').state.lists.barva_vlna.includes('bílá'));
+});

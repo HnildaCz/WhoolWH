@@ -812,6 +812,46 @@ var Core = (function () {
     return parts.join(' · ');
   }
 
+  /** Výčet položek pro hlášku „kde se používá“ (max 3 + „a N dalších“). */
+  function usageList(used, categories, fields) {
+    var names = used.slice(0, 3).map(function (it) { return describe(it, categories, fields); });
+    var more = used.length - names.length;
+    return names.join('; ') + (more > 0 ? ' a ' + more + (more === 1 ? ' další' : more < 5 ? ' další' : ' dalších') : '');
+  }
+
+  /** Smí se pole smazat? Vrací text důvodu, nebo '' když ano. */
+  function fieldDeleteProblem(fd, items, categories, fields) {
+    if (!fd) return 'Pole neexistuje.';
+    var inCat = (fields || []).filter(function (x) { return x.cat === fd.cat; });
+    if (inCat.length <= 1) return 'Je to poslední pole v kategorii. Kategorie musí mít aspoň jedno pole.';
+    var cat = (categories || []).filter(function (c) { return c.key === fd.cat; })[0];
+    if (cat && (cat.alts || []).some(function (a) { return a.field === fd.key; })) {
+      return 'Pole se používá k přepočtu jednotek kategorie ' + cat.name + '.';
+    }
+    var used = (items || []).filter(function (it) {
+      if (it.cat !== fd.cat) return false;
+      var v = it.vals ? it.vals[fd.key] : '';
+      return v !== '' && v !== undefined && v !== null;
+    });
+    if (used.length) return 'Pole se používá u položek (' + used.length + '): ' + usageList(used, categories, fields) + '.';
+    return '';
+  }
+
+  /** Smí se hodnota odebrat ze seznamu? Vrací text důvodu, nebo ''. */
+  function listValueDeleteProblem(list, value, items, fields, categories) {
+    var f = fold(value);
+    var users = (fields || []).filter(function (x) { return x.list === list; });
+    var asDefault = users.filter(function (x) { return x.def !== '' && x.def !== undefined && fold(x.def) === f; })[0];
+    if (asDefault) return 'Hodnota je výchozí u pole „' + asDefault.name + '“ v kategorii ' + ((categories || []).filter(function (c) { return c.key === asDefault.cat; })[0] || { name: asDefault.cat }).name + '.';
+    var used = (items || []).filter(function (it) {
+      return users.some(function (x) {
+        return x.cat === it.cat && it.vals && it.vals[x.key] !== undefined && fold(it.vals[x.key]) === f;
+      });
+    });
+    if (used.length) return 'Hodnota se používá u položek (' + used.length + '): ' + usageList(used, categories, fields) + '.';
+    return '';
+  }
+
   // ---------- přihlášení: blokace a tokeny ----------
 
   function authStatus(state, now) {
@@ -864,7 +904,7 @@ var Core = (function () {
     fmtBytes: fmtBytes, manualFileName: manualFileName, validateManualFile: validateManualFile, MAX_MANUAL_BYTES: MAX_MANUAL_BYTES, MAX_PRODUCT_MANUALS: MAX_PRODUCT_MANUALS,
     validatePieces: validatePieces, validateSalePrice: validateSalePrice,
     PRODUCT_NAME_MAX: PRODUCT_NAME_MAX, PRODUCT_NOTE_MAX: PRODUCT_NOTE_MAX,
-    searchItems: searchItems, isLow: isLow, describe: describe,
+    searchItems: searchItems, isLow: isLow, describe: describe, fieldDeleteProblem: fieldDeleteProblem, listValueDeleteProblem: listValueDeleteProblem,
     authStatus: authStatus, authRegisterFail: authRegisterFail, authRegisterSuccess: authRegisterSuccess,
     tokenValid: tokenValid, pruneTokens: pruneTokens
   };

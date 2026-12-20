@@ -804,7 +804,8 @@
         card.appendChild(h('div', { class: 'row', style: 'padding:6px 0;border-top:1px solid var(--line)' },
           h('div', { class: 'grow' }, h('div', { text: f.name + (f.unit ? ' (' + f.unit + ')' : '') + (f.visible ? '' : ' – skryté') }),
             h('div', { class: 'muted small', text: { text: 'text', cislo: 'číslo', vyber: 'výběr', ano_ne: 'ano/ne' }[f.type] + (f.required ? ' · povinné' : ' · nepovinné') + (f.def ? ' · výchozí: ' + f.def : '') })),
-          h('button', { class: 'btn small', text: 'Upravit', onclick: function () { openEditField(f); } })));
+          h('button', { class: 'btn small', text: 'Upravit', onclick: function () { openEditField(f); } }),
+          h('button', { class: 'btn small ghost', text: 'Smazat', onclick: function () { askDeleteField(c, f); } })));
       });
       card.appendChild(altsBlock(c));
       card.appendChild(h('div', { class: 'spacer' }));
@@ -825,7 +826,9 @@
       var card = h('div', { class: 'card' }, h('b', { text: listLabel(name) }), h('div', { class: 'spacer' }));
       S.data.lists[name].forEach(function (v) {
         card.appendChild(h('span', { class: 'listchip' }, v, h('button', { 'aria-label': 'Odebrat ' + v, text: '✕', onclick: function () {
-          choose('Odebrat hodnotu?', '„' + v + '“ zmizí z nabídky. Už zadané položky s touto hodnotou zůstanou, při úpravě ji bude potřeba změnit.', [
+          var why = Core.listValueDeleteProblem(name, v, S.data.items, S.data.fields, S.data.categories);
+          if (why) { showBlocked('Hodnotu nejde odebrat', '„' + v + '“: ' + why); return; }
+          choose('Odebrat hodnotu?', 'Hodnota „' + v + '“ zmizí z nabídky.', [
             { label: 'Odebrat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) {
             if (a) mutate('listRemove', { list: name, value: v }).catch(function (e) { toast(e.message, 'err'); });
           });
@@ -977,6 +980,19 @@
       body.appendChild(h('label', { class: 'chk' }, req, 'Povinné pole'));
       body.appendChild(h('p', { class: 'muted small', text: 'Pole „Výběr ze seznamu“ si hodnoty vede v listu Číselníky; nové hodnoty přidáš při zadávání položky.' }));
       body.appendChild(err); body.appendChild(btn);
+    });
+  }
+
+  function showBlocked(title, text) {
+    return choose(title, text, [{ label: 'Rozumím', value: null }]);
+  }
+
+  function askDeleteField(c, f) {
+    var why = Core.fieldDeleteProblem(f, S.data.items, S.data.categories, S.data.fields);
+    if (why) { showBlocked('Pole nejde smazat', '„' + f.name + '“: ' + why); return; }
+    choose('Smazat pole?', 'Pole „' + f.name + '“ se odstraní z kategorie ' + c.name + '.', [
+      { label: 'Smazat', value: 'y', cls: 'danger' }, { label: 'Zrušit', value: null }]).then(function (a) {
+      if (a) mutate('fieldDelete', { cat: c.key, key: f.key }).then(function () { toast('Pole smazáno.'); }).catch(function (e) { toast(e.message, 'err'); });
     });
   }
 

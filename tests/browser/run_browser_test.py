@@ -380,6 +380,24 @@ def _(page, base, **k):
     page.locator('.card', has_text='Oči').locator('button:has-text("Smazat kategorii")').first.click()
     page.locator('.modal').last.locator('button:has-text("Smazat")').click()
     expect(page.locator('.toast.err', has_text='není prázdná')).to_be_visible()
+    # pole: použité se nesmaže (vypíše se kde), nepoužité ano po potvrzení
+    page.locator('.card', has_text='Oči').locator('.row', has_text='Barva').first.locator('button:has-text("Smazat")').click()
+    expect(page.locator('.modal').last).to_contain_text('Pole nejde smazat')
+    expect(page.locator('.modal').last).to_contain_text('se používá u položek')
+    page.locator('.modal').last.locator('button:has-text("Rozumím")').click()
+    page.locator('.card', has_text='Vlna').locator('button:has-text("＋ Přidat pole")').first.click()
+    page.locator('.modal').last.locator('label.f', has_text='Název pole').locator('input').fill('Dočasné')
+    page.locator('.modal').last.locator('button:has-text("Přidat pole")').click()
+    expect(page.locator('.toast', has_text='Pole přidáno')).to_be_visible()
+    page.locator('.card', has_text='Vlna').locator('.row', has_text='Dočasné').first.locator('button:has-text("Smazat")').click()
+    expect(page.locator('.modal').last).to_contain_text('Smazat pole?')
+    page.locator('.modal').last.locator('button:has-text("Smazat")').click()
+    expect(page.locator('.toast', has_text='Pole smazáno')).to_be_visible()
+    expect(page.locator('.card', has_text='Vlna').locator('.row', has_text='Dočasné')).to_have_count(0)
+    # hodnota seznamu: použitá se neodebere
+    page.locator('.listchip', has_text='kulaté').first.locator('button').click()
+    expect(page.locator('.modal').last).to_contain_text('Hodnotu nejde odebrat')
+    page.locator('.modal').last.locator('button:has-text("Rozumím")').click()
 
 
 @step('bez připojení se změna uloží do fronty a po obnovení spojení se odešle')
