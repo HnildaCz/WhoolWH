@@ -108,3 +108,15 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 
 - V Nastavení dole je tlačítko „📖 Zobrazit manuál“, které otevře `web/manual.pdf` v novém okně. Po prvním otevření ho uloží cache aplikace (funguje i offline, cache v15).
 - Aktuální PDF je vždy ve dvou kopiích: `web/manual.pdf` (pro aplikaci) a `docs/Sklad vlny - uživatelský manuál.pdf` (pro ruční použití). Při změně aplikace se přepisují obě.
+
+## Aktualizace: cena za celé klubko a úprava ceny dávky
+
+- **Naskladnění části klubka:** u kategorií v kusech (vlna) se vždy zadává cena za celý 1 ks (klubko). I při zadání v gramech nebo metrech (například 50 g z 90 g) aplikace dopočítá cenu dávky poměrem. Cena za dodané množství se už zadat nedá. Staré požadavky z offline fronty (s `priceTotal`) server dál zpracuje.
+- **Chybí hmotnost nebo návin:** při naskladnění v jiné jednotce se aplikace zeptá a hodnotu uloží do položky (pole Hmotnost klubka nebo Návin), pak naskladnění dokončí.
+- **Úprava ceny dávky:** v detailu položky u každé dávky na skladě tlačítko „✎ Cena“ (nová akce `batchPrice`). Mění cenu zbylé zásoby a dalších výdejů. Dřívější výdeje a prodeje se nemění. Zapisuje se do Historie jako „úprava ceny“ a jde vrátit tlačítkem Vrátit poslední operaci. Funguje i pro dávky bez ceny (po Opravě stavu).
+- **Nasazení:** v Apps Scriptu nahraď `Core.gs` a `Code.gs` a vytvoř novou verzi nasazení. Pak nahraj `web/` a aplikaci zavři a znovu otevři (cache v16).
+
+## Aktualizace: co chybí na další kus
+
+- Když z aktuální zásoby nejde vyrobit ani jeden kus produktu (lze vyrobit 0), ukáže se v seznamu produktů i v detailu červený pruh „Chybí …: mám X z Y“ (v detailu „Na další kus chybí“ se všemi položkami). Potřeba počítá s rezervou u vlny a výplně. Když jde vyrobit aspoň jeden kus, pruh se nezobrazuje.
+- Jen frontend a sdílená logika (`Core.shortage`), Apps Script stačí zaktualizovat o `Core.gs`. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v17).

@@ -64,6 +64,7 @@ a.btn { display: inline-block; text-decoration: none; text-align: center; }
 .item .sub { color: var(--muted); font-size: 14px; }
 .item .qty { text-align: right; flex: none; }
 .item .qty b { font-size: 20px; }
+.short { margin-top: 5px; padding: 4px 8px; border-radius: 8px; background: #fdecea; color: #a3201a; font-size: 13px; line-height: 1.35; }
 .tag { display: inline-block; font-size: 12px; background: #eee6fb; color: var(--brand); border-radius: 8px; padding: 1px 8px; margin-right: 6px; }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 8px; }
 .chip { flex: none; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 14px; cursor: pointer; }

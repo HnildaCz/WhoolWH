@@ -186,6 +186,7 @@ function dispatch_(req) {
     case 'itemUpdate': return itemUpdate_(req);
     case 'itemDelete': return itemDelete_(req);
     case 'receive': return receive_(req);
+    case 'batchPrice': return batchPrice_(req);
     case 'issue': return issue_(req);
     case 'setStock': return setStock_(req);
     case 'undo': return undo_(req);
@@ -847,6 +848,31 @@ function receive_(req) {
   return Object.assign({ ok: true }, itemOut_(it.id));
 }
 
+// úprava ceny za jednotku u dávky, která je ještě na skladě; platí jen pro zbylou zásobu a další výdeje (dřívější výdeje se nemění)
+function setBatchPrice_(b, unitPrice, total) {
+  sheet_(SH.BATCHES).getRange(b.row, 6, 1, 2).setValues([[unitPrice, total]]);
+  _batches = null;
+}
+
+function batchPrice_(req) {
+  const it = findItem_(req.id);
+  if (!it) throw new Error('Položka neexistuje.');
+  const cat = categoryOrFail_(it.cat);
+  const b = itemBatches_(it.id).filter(function (x) { return x.id === Core.str(req.batch); })[0];
+  if (!b) throw new Error('Dávka neexistuje.');
+  if (!(b.left > Core.EPS)) throw new Error('Dávka je už spotřebovaná, cenu nejde měnit.');
+  const p = Core.validateUnitPrice(req.price);
+  if (p.error) throw new Error(p.error);
+  const total = Core.round2(p.price * b.qty);
+  const old = { unitPrice: b.unitPrice, total: b.total };
+  setBatchPrice_(b, p.price, total);
+  it.updated = now_();
+  writeItem_(it, false);
+  const fmtP = function (x) { return x === '' ? 'bez ceny' : Core.fmt(x, 4) + ' Kč/' + cat.unit; };
+  log_(it, 'úprava ceny', 0, it.stav, cat.unit, p.price, total, { batch: b.id, old: old }, 'dávka ' + b.id + ': ' + fmtP(old.unitPrice) + ' → ' + fmtP(p.price));
+  return Object.assign({ ok: true }, itemOut_(it.id));
+}
+
 // odečte množství (v jednotce skladu) z dávek podle FIFO (loc: jen z daného umístění, '' = nezatříděno); vrací { consumed, total }
 function consumeFifo_(it, qty, loc) {
   let batches = itemBatches_(it.id);
@@ -1109,7 +1135,7 @@ function locationMove_(req) {
   return { ok: true, locations: publicLocations_() };
 }
 
-const UNDOABLE = ['naskladnění', 'výdej', 'oprava stavu', 'přesun'];
+const UNDOABLE = ['naskladnění', 'výdej', 'oprava stavu', 'přesun', 'úprava ceny'];
 
 function undo_(req) {
   const it = findItem_(req.id);
@@ -1124,6 +1150,19 @@ function undo_(req) {
   const batches = itemBatches_(it.id);
   let newStav = it.stav;
   const addedIds = detail.batches || (detail.batch ? [detail.batch] : []);
+  if (last.action === 'úprava ceny') {
+    // vrácení úpravy ceny: dávce se vrátí původní cena (dávka musí být ještě na skladě)
+    const b = batches.filter(function (x) { return x.id === detail.batch; })[0];
+    if (!b || !(b.left > Core.EPS) || !detail.old) throw new Error('Dávka už neexistuje nebo je spotřebovaná, vrácení nejde provést.');
+    const ou = detail.old.unitPrice === undefined || detail.old.unitPrice === null ? '' : detail.old.unitPrice;
+    const ot = detail.old.total === undefined || detail.old.total === null ? '' : detail.old.total;
+    setBatchPrice_(b, ou, ot);
+    sheet_(SH.LOG).getRange(last.row, 5).setValue(last.action + ' (vráceno)');
+    it.updated = now_();
+    writeItem_(it, false);
+    log_(it, 'vrácení', 0, it.stav, cat.unit, '', '', null, 'vráceno: úprava ceny dávky ' + b.id);
+    return Object.assign({ ok: true }, itemOut_(it.id));
+  }
   if (last.action === 'přesun') {
     // vrácení přesunu: celé dávky se vrátí do původního místa, rozdělené se slijí zpět do zdrojové dávky
     const from = Core.str(detail.from);

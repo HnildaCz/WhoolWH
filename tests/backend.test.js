@@ -1173,8 +1173,8 @@ test('naskladnění vlny v gramech: přepočet na klubka, cena celé dodávky, p
   // v metrech: 241 m = 2 klubka
   const r2 = b.call('receive', { id, qty: '241', unit: 'm', priceTotal: '100', date: '2026-03-02' });
   assert.equal(r2.item.stav, 13.8);
-  // v jiné jednotce je cena za celou dodávku povinná, cena za kus se nebere
-  assert.match(b.call('receive', { id, qty: '50', unit: 'g', price: '40', date: '2026-03-03' }).error, /cenu celé dávky/);
+  // v jiné jednotce se zadává cena za celé klubko (1 ks) a dávka se dopočítá poměrem; bez ceny to nejde
+  assert.match(b.call('receive', { id, qty: '50', unit: 'g', date: '2026-03-03' }).error, /cenu za celý 1 ks/);
   assert.match(b.call('receive', { id, qty: '50', unit: 'kg', priceTotal: '10', date: '2026-03-03' }).error, /nemá jednotku kg/);
   assert.equal(items(b)[0].stav, 13.8, 'po chybách se nic nezměnilo');
   // původní příjem v ks funguje dál (celé číslo, cena za kus)
@@ -1196,7 +1196,100 @@ test('založení položky s počátečním množstvím v gramech', () => {
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.item.stav, 2.5);
   assert.equal(b.sheet('Dávky').table()[0]['Cena za jednotku s DPH'], 40);
-  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Alize' }), initial: { qty: '125', unit: 'g', price: '40' } }).error, /cenu celé dávky/);
+  assert.match(b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Alize' }), initial: { qty: '125', unit: 'g' } }).error, /cenu za celý 1 ks/);
+  // nově: cena za celé klubko (1 ks), cena dávky se dopočítá poměrem
+  const r2 = b.call('itemCreate', { cat: 'vlna', vals: Object.assign({}, VLNA, { znacka: 'Alize' }), initial: { qty: '125', unit: 'g', price: '40', date: '2026-01-01' } });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  const bt = b.sheet('Dávky').table().pop();
+  assert.equal(bt['Množství původně'], 2.5);
+  assert.equal(bt['Cena za jednotku s DPH'], 40);
+  assert.equal(bt['Cena celkem s DPH'], 100);
+});
+
+test('naskladnění části klubka: zadá se cena celého klubka, dávka se spočítá poměrem', () => {
+  const { b, id } = stocked();                       // klubko 50 g, návin 120,5 m
+  const r = b.call('receive', { id, qty: '25', unit: 'g', price: '90', date: '2026-04-01' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.item.stav, 10.5);
+  const batch = b.sheet('Dávky').table().pop();
+  assert.equal(batch['Množství původně'], 0.5);
+  assert.equal(batch['Cena za jednotku s DPH'], 90);
+  assert.equal(batch['Cena celkem s DPH'], 45);
+  assert.match(batch['Poznámka'], /zadáno v g: 25/);
+  // totéž v metrech: 60,25 m = půl klubka
+  const r2 = b.call('receive', { id, qty: '60,25', unit: 'm', price: '80', date: '2026-04-02' });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(b.sheet('Dávky').table().pop()['Cena celkem s DPH'], 40);
+  // záporná nebo nečíselná cena se odmítne
+  assert.match(b.call('receive', { id, qty: '25', unit: 'g', price: '-1' }).error, /cenu za celý 1 ks/);
+  assert.match(b.call('receive', { id, qty: '25', unit: 'g', price: 'abc' }).error, /cenu za celý 1 ks/);
+  // stará fronta z dřívější verze aplikace (priceTotal) se pořád zpracuje
+  assert.equal(b.call('receive', { id, qty: '50', unit: 'g', priceTotal: '40', date: '2026-04-03' }).ok, true);
+  assert.equal(b.sheet('Dávky').table().pop()['Cena za jednotku s DPH'], 40);
+  // v ks zůstává cena za kus
+  assert.equal(b.call('receive', { id, qty: '2', price: '45', date: '2026-04-04' }).ok, true);
+});
+
+// ---------- úprava ceny dávky ----------
+
+test('úprava ceny dávky: mění zbylou zásobu, zapíše se do historie a jde vrátit', () => {
+  const { b, id } = stocked();                       // 4 ks za 40 a 6 ks za 50
+  const bid = b.sheet('Dávky').table()[0]['ID dávky'];
+  const r = b.call('batchPrice', { id, batch: bid, price: '55,5' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  const row = b.sheet('Dávky').table()[0];
+  assert.equal(row['Cena za jednotku s DPH'], 55.5);
+  assert.equal(row['Cena celkem s DPH'], 222);
+  const lg = logRows(b).pop();
+  assert.equal(lg['Akce'], 'úprava ceny');
+  assert.match(lg['Poznámka'], /40.*→.*55/);
+  assert.equal(items(b)[0].stav, 10, 'stav se nemění');
+  // vrácení zpět vrátí původní cenu
+  const u = b.call('undo', { id });
+  assert.equal(u.ok, true, JSON.stringify(u));
+  const back = b.sheet('Dávky').table()[0];
+  assert.equal(back['Cena za jednotku s DPH'], 40);
+  assert.equal(back['Cena celkem s DPH'], 160);
+  assert.equal(logRows(b).find((x) => x['Akce'] === 'úprava ceny (vráceno)') !== undefined, true);
+});
+
+test('úprava ceny dávky: kontroly, dávka bez ceny, spotřebovaná dávka a dávky jiné položky', () => {
+  const { b, id } = stocked();
+  const bid = b.sheet('Dávky').table()[0]['ID dávky'];
+  assert.match(b.call('batchPrice', { id, batch: bid, price: '-1' }).error, /cenu od 0/);
+  assert.match(b.call('batchPrice', { id, batch: bid, price: 'abc' }).error, /cenu od 0/);
+  assert.match(b.call('batchPrice', { id, batch: 'D-999', price: '5' }).error, /neexistuje/);
+  assert.match(b.call('batchPrice', { id: 'P-999', batch: bid, price: '5' }).error, /Položka neexistuje/);
+  // cena 0 je v pořádku
+  assert.equal(b.call('batchPrice', { id, batch: bid, price: '0' }).ok, true);
+  // dávka bez ceny (po opravě stavu nahoru) jde doplnit
+  assert.equal(b.call('setStock', { id, count: 12 }).ok, true);
+  const noPrice = b.sheet('Dávky').table().find((x) => x['Cena za jednotku s DPH'] === '');
+  assert.ok(noPrice, 'po opravě nahoru je dávka bez ceny');
+  assert.equal(b.call('batchPrice', { id, batch: noPrice['ID dávky'], price: '30' }).ok, true);
+  const filled = b.sheet('Dávky').table().find((x) => x['ID dávky'] === noPrice['ID dávky']);
+  assert.equal(filled['Cena za jednotku s DPH'], 30);
+  assert.equal(filled['Cena celkem s DPH'], 60);
+  // spotřebovaná dávka se už nemění (vydá se všechno, z dávky nezbude nic)
+  assert.equal(b.call('issue', { id, qty: 12 }).ok, true);
+  assert.match(b.call('batchPrice', { id, batch: bid, price: '9' }).error, /spotřebovaná/);
+});
+
+test('úprava ceny dávky se promítne do ceny produktu, ale ne do už provedeného výdeje produktu', () => {
+  const { b, id } = stocked();
+  const bid = b.sheet('Dávky').table()[0]['ID dávky'];
+  const pr = b.call('productCreate', { name: 'Medvěd', lines: [{ item: id, qty: 2 }] });
+  assert.equal(pr.ok, true, JSON.stringify(pr));
+  const pid = pr.product.id;
+  const iss = b.call('productIssue', { id: pid, pieces: 1, price: '300' });
+  assert.equal(iss.ok, true, JSON.stringify(iss));
+  const mats = () => b.call('sales', {}).issues.map((x) => x.materialTotal).sort((x, y) => x - y);
+  assert.deepEqual(mats(), [80]);                    // 2 ks z dávky za 40
+  assert.equal(b.call('batchPrice', { id, batch: bid, price: '50' }).ok, true);
+  assert.deepEqual(mats(), [80], 'dřívější výdej zůstává');
+  const iss2 = b.call('productIssue', { id: pid, pieces: 1, price: '300' });
+  assert.equal(iss2.ok, true, JSON.stringify(iss2));
+  assert.deepEqual(mats(), [80, 100], 'další výdej bere novou cenu');
 });
 
 test('další jednotky vlastní kategorie: nastavení, příjem, výdej a složení produktu', () => {

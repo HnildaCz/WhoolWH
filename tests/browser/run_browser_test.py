@@ -711,9 +711,9 @@ def _(page, base, **k):
     page.click('button:has-text("＋ Naskladnit")')
     page.locator('.modal').last.locator('.chip:has-text("Gramy")').click()
     lab(page, 'Množství').fill('90')
-    lab(page, 'Cena celé dodávky').fill('72')
+    lab(page, 'Cena za celý 1 ks').fill('40')
     expect(modal(page)).to_contain_text('Přidá se 1,8 ks')
-    expect(modal(page)).to_contain_text('cena za 1 ks: 40 Kč')
+    expect(modal(page)).to_contain_text('cena dávky: 72 Kč')
     page.locator('.modal').last.locator('button.primary:has-text("Naskladnit")').click()
     expect(page.locator('.banner', has_text='Naskladněno 1,8 ks')).to_be_visible()
     batches = table(base, 'Dávky')
@@ -738,12 +738,81 @@ def _(page, base, **k):
     sel.select_option('g')
     expect(modal(page)).to_contain_text('Počáteční množství (g)')
     lab(page, 'Počáteční množství').fill('125')
-    lab(page, 'Cena celé dodávky').fill('100')
+    lab(page, 'Cena za celý 1 ks').fill('40')
     page.locator('.modal').last.locator('button.primary:has-text("Vytvořit položku")').click()
     expect(page.locator('.toast', has_text='Položka vytvořena')).to_be_visible()
     batches = table(base, 'Dávky')
     last = batches[-1]
     assert last['Množství původně'] == 2.5 and last['Cena za jednotku s DPH'] == 40 and 'zadáno v g: 125' in last['Poznámka'], last
+    page.keyboard.press('Escape')
+
+
+@step('naskladnění části klubka: zadá se cena celého klubka, dávka se spočítá poměrem; chybějící hmotnost se zeptá a uloží')
+def _(page, base, **k):
+    page.click('nav button[data-screen=sklad]')
+    card(page, 'Drops').click()
+    page.click('button:has-text("＋ Naskladnit")')
+    page.locator('.modal').last.locator('.chip:has-text("Gramy")').click()
+    lab(page, 'Množství').fill('25')
+    lab(page, 'Cena za celý 1 ks').fill('90')
+    expect(modal(page)).to_contain_text('Přidá se 0,5 ks')
+    expect(modal(page)).to_contain_text('cena dávky: 45 Kč (90 Kč za celý 1 ks)')
+    page.locator('.modal').last.locator('button.primary:has-text("Naskladnit")').click()
+    expect(page.locator('.banner', has_text='Naskladněno 0,5 ks')).to_be_visible()
+    last = table(base, 'Dávky')[-1]
+    assert last['Množství původně'] == 0.5 and last['Cena za jednotku s DPH'] == 90 and last['Cena celkem s DPH'] == 45, last
+    page.keyboard.press('Escape')
+    # u položky chybí hmotnost klubka (smazaná ve Sheetu): aplikace se zeptá, uloží ji do položky a naskladní
+    items = table(base, 'Položky')
+    row = [i for i, x in enumerate(items) if x.get('Značka') == 'Drops' and x.get('Barva') == 'bílá'][0] + 2
+    http_get(base + '/__setcell?name=' + urllib.request.quote('Položky') + '&row=%d&header=' % row + urllib.request.quote('Hmotnost klubka (g)') + '&value=')
+    page.click('#btn-refresh')
+    page.wait_for_timeout(600)
+    card(page, 'Drops').click()
+    page.click('button:has-text("＋ Naskladnit")')
+    page.locator('.modal').last.locator('.chip:has-text("Gramy")').click()
+    lab(page, 'Množství').fill('30')
+    lab(page, 'Cena za celý 1 ks').fill('60')
+    page.locator('.modal').last.locator('button.primary:has-text("Naskladnit")').click()
+    ask = page.locator('.modal', has_text='Chybí údaj pro přepočet')
+    expect(ask).to_be_visible()
+    ask.locator('input[aria-label="Hodnota pro přepočet"]').fill('abc')
+    ask.locator('button:has-text("Uložit a pokračovat")').click()
+    expect(ask).to_contain_text('Zadej číslo větší než 0')
+    ask.locator('input[aria-label="Hodnota pro přepočet"]').fill('60')
+    ask.locator('button:has-text("Uložit a pokračovat")').click()
+    expect(page.locator('.banner', has_text='Naskladněno 0,5 ks')).to_be_visible()
+    items = table(base, 'Položky')
+    assert [x for x in items if x.get('Značka') == 'Drops' and x.get('Barva') == 'bílá'][0]['Hmotnost klubka (g)'] == 60
+    last = table(base, 'Dávky')[-1]
+    assert last['Množství původně'] == 0.5 and last['Cena celkem s DPH'] == 30, last
+    page.keyboard.press('Escape')
+
+
+@step('úprava ceny už naskladněné dávky v detailu položky, zápis do historie a vrácení zpět')
+def _(page, base, **k):
+    page.click('nav button[data-screen=sklad]')
+    card(page, 'černá · kulaté').click()
+    before = [b for b in table(base, 'Dávky') if b['Množství zbývá'] > 0]
+    page.locator('button[aria-label^="Upravit cenu dávky"]').first.click()
+    dlg = modal(page)
+    expect(dlg).to_contain_text('Cena dávky')
+    inp = dlg.locator('input[aria-label="Cena za jednotku"]')
+    inp.fill('-3')
+    dlg.locator('button:has-text("Uložit cenu")').click()
+    expect(dlg).to_contain_text('Zadej cenu od 0')
+    inp.fill('12,5')
+    expect(dlg).to_contain_text('Celá dávka')
+    dlg.locator('button:has-text("Uložit cenu")').click()
+    expect(page.locator('.banner', has_text='Cena dávky upravena')).to_be_visible()
+    rows = [b for b in table(base, 'Dávky') if b['Cena za jednotku s DPH'] == 12.5]
+    assert len(rows) == 1 and rows[0]['Cena celkem s DPH'] == round(12.5 * rows[0]['Množství původně'], 2), rows
+    log = table(base, 'Pohyby')
+    assert log[-1]['Akce'] == 'úprava ceny' and '12,5' in log[-1]['Poznámka'], log[-1]
+    page.locator('button:has-text("Vrátit poslední operaci")').click()
+    page.locator('.modal').last.get_by_role('button', name='Vrátit', exact=True).click()
+    expect(page.locator('.banner', has_text='Poslední operace vrácena')).to_be_visible()
+    assert not [b for b in table(base, 'Dávky') if b['Cena za jednotku s DPH'] == 12.5]
     page.keyboard.press('Escape')
 
 
@@ -820,6 +889,30 @@ def _(page, base, **k):
     page.locator('#toasts .toast-act', has_text='Vrátit zpět').click()
     expect(page.locator('#toasts .toast')).to_contain_text('Naskladnění vráceno')
     page.fill('input[type=search]', '')
+    expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
+
+
+@step('produkt, který nejde vyrobit: v seznamu i v detailu je vidět, co chybí (mám x z y)')
+def _(page, **k):
+    page.click('nav button[data-screen=produkty]')
+    page.click('button.fab')
+    lab(page, 'Název').fill('Obří medvěd')
+    add_line(page, 'kulaté', '500')
+    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    expect(modal(page)).to_contain_text('lze vyrobit: 0 ks')
+    expect(modal(page).locator('[data-shortage]')).to_contain_text('Na další kus chybí')
+    expect(modal(page).locator('[data-shortage]')).to_contain_text(re.compile(r'kulaté – mám [\d,]+, potřebuji 500 ks \(chybí [\d,]+\)'))
+    page.keyboard.press('Escape')
+    c = card_p(page, 'Obří medvěd')
+    expect(c.locator('[data-shortage]')).to_contain_text(re.compile(r'Chybí .*kulaté: mám [\d,]+ z 500 ks'))
+    expect(c).to_contain_text('lze vyrobit')
+    # produkt, který jde vyrobit, nic nehlásí
+    other = page.locator('.card.item', has_not_text='Obří medvěd')
+    assert other.locator('[data-shortage]').count() == 0
+    c.click()
+    modal(page).locator('button.danger:has-text("Smazat")').click()
+    page.locator('.modal').last.get_by_role('button', name='Smazat', exact=True).click()
+    expect(page.locator('.toast', has_text='Produkt smazán')).to_be_visible()
     expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
 
 

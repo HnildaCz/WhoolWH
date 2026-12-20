@@ -639,11 +639,36 @@ test('toStockQty: další jednotka libovolné kategorie se přepočítá přes p
   assert.deepEqual(Core.toStockQty(sn, 'm', '2,5', 'm'), { qty: 2.5 });
 });
 
-test('makeBatch s forceTotal: i hlavní jednotka ks dostane cenu za celou dodávku a desetinné množství', () => {
-  const b = Core.makeBatch('ks', '1.8', '', '72', true);
-  assert.equal(b.qty, 1.8); assert.equal(b.unitPrice, 40); assert.equal(b.total, 72);
-  assert.match(Core.makeBatch('ks', '1.8', '', '', true).error, /cenu celé dávky/);
+test('makeBatch s forceTotal: ks-kategorie v jiné jednotce má cenu za celý 1 ks a desetinné množství', () => {
+  const b = Core.makeBatch('ks', '0.5556', '90', '', true);
+  assert.equal(b.qty, 0.5556); assert.equal(b.unitPrice, 90); assert.equal(b.total, 50);
+  const c = Core.makeBatch('ks', '1.8', '40', '', true);
+  assert.equal(c.qty, 1.8); assert.equal(c.unitPrice, 40); assert.equal(c.total, 72);
+  assert.match(Core.makeBatch('ks', '1.8', '', '', true).error, /cenu za celý 1 ks/);
+  assert.match(Core.makeBatch('ks', '1.8', '-5', '', true).error, /cenu za celý 1 ks/);
+  assert.match(Core.makeBatch('ks', '1.8', 'abc', '', true).error, /cenu za celý 1 ks/);
+  // zpětná kompatibilita: starý požadavek z fronty s cenou celé dodávky
+  const old = Core.makeBatch('ks', '1.8', '', '72', true);
+  assert.equal(old.qty, 1.8); assert.equal(old.unitPrice, 40); assert.equal(old.total, 72);
   assert.equal(Core.makeBatch('ks', '1.8', '40', '').error, 'Počet kusů musí být celé číslo.');
+});
+
+test('toStockQty: chybějící hmotnost/návin vrací, které pole chybí', () => {
+  const item = { cat: 'vlna', vals: { hmotnost: '', navin: 120.5 } };
+  const r = Core.toStockQty(item, 'ks', '50', 'g');
+  assert.match(r.error, /nemá vyplněnou hodnotu/);
+  assert.deepEqual(r.missing, { field: 'hmotnost', unit: 'g' });
+  assert.equal(Core.toStockQty(item, 'ks', '60,25', 'm').qty, 0.5);
+  assert.equal(Core.toStockQty(item, 'ks', '0', 'g').missing, undefined);
+});
+
+test('validateUnitPrice: cena od 0, čárka, meze', () => {
+  assert.deepEqual(Core.validateUnitPrice('12,5'), { price: 12.5 });
+  assert.deepEqual(Core.validateUnitPrice('0'), { price: 0 });
+  assert.ok(Core.validateUnitPrice('-1').error);
+  assert.ok(Core.validateUnitPrice('').error);
+  assert.ok(Core.validateUnitPrice('x').error);
+  assert.ok(Core.validateUnitPrice('1e10').error);
 });
 
 test('productNeeds se skutečnou spotřebou: přepis, nula, neplatné hodnoty', () => {
@@ -727,4 +752,28 @@ test('produkt bez materiálu (jen návod): platný, a dva takové nejsou duplici
   assert.deepEqual(v.errors, []);
   assert.deepEqual(v.product.lines, []);
   assert.equal(Core.findProductDuplicate([{ id: 'PR-0001', name: 'A', lines: [] }], ITEMS, UNITS, { name: 'B', lines: [] }, null), null);
+});
+
+test('shortage: co chybí na další kus, jen když nejde vyrobit žádný', () => {
+  // vlna 10 ks, oči 20, výplň 500 g, háček 3
+  const ok = { lines: [{ item: 'P-0001', qty: 2, unit: 'ks' }, { item: 'P-0002', qty: 2, unit: 'ks' }] };
+  assert.deepEqual(Core.shortage(ok, ITEMS, UNITS), [], 'jde vyrobit, nic nechybí');
+  assert.deepEqual(Core.shortage({ lines: [] }, ITEMS, UNITS), []);
+  // chybí víc řádků najednou: háčků 3 z 5 a výplně 500 z 800 g
+  const two = { lines: [{ item: 'P-0004', qty: 5, unit: 'ks' }, { item: 'P-0003', qty: 800, unit: 'g' }, { item: 'P-0002', qty: 2, unit: 'ks' }] };
+  assert.deepEqual(Core.shortage(two, ITEMS, UNITS), [
+    { item: 'P-0004', unit: 'ks', have: 3, need: 5, missing: 2 },
+    { item: 'P-0003', unit: 'g', have: 500, need: 800, missing: 300 }
+  ]);
+  // vlna v gramech řádku: 25 g = půl klubka; zásoba 0,3 klubka = 15 g
+  const w = mkItems([mkItem('P-0001', 'vlna', { znacka: 'Drops', barva: 'bílá', navin: 60, hmotnost: 50 }, 0.3)]);
+  const sh = Core.shortage({ lines: [{ item: 'P-0001', qty: 25, unit: 'g' }] }, w, UNITS);
+  assert.deepEqual(sh, [{ item: 'P-0001', unit: 'g', have: 15, need: 25, missing: 10 }]);
+  // rezerva 10 % u vlny a výplně: potřeba 2 ks → 2,2 ks; zásoba 2 ks už nestačí
+  const w2 = mkItems([mkItem('P-0001', 'vlna', { navin: 60, hmotnost: 50 }, 2)]);
+  const r = Core.shortage({ lines: [{ item: 'P-0001', qty: 2, unit: 'ks' }] }, w2, UNITS, 10);
+  assert.equal(r.length, 1); assert.equal(r[0].need, 2.2); assert.equal(r[0].have, 2); assert.equal(r[0].missing, 0.2);
+  assert.deepEqual(Core.shortage({ lines: [{ item: 'P-0001', qty: 2, unit: 'ks' }] }, w2, UNITS), [], 'bez rezervy 2 ks stačí');
+  // řádek bez položky se přeskočí
+  assert.deepEqual(Core.shortage({ lines: [{ item: 'P-9999', qty: 1, unit: 'ks' }] }, ITEMS, UNITS), []);
 });

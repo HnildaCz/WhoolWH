@@ -30,6 +30,14 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/__advance') { backend.clock.now += Number(url.searchParams.get('ms') || 0); res.writeHead(200, CORS); res.end('ok'); return; }
+  if (url.pathname === '/__setcell') {   // test: přepíše buňku ve Sheetu (list, řádek, název sloupce, hodnota)
+    const sh = backend.sheet(url.searchParams.get('name'));
+    const hdr = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    const col = hdr.indexOf(url.searchParams.get('header')) + 1;
+    if (!col) { res.writeHead(400, CORS); res.end('sloupec nenalezen'); return; }
+    sh.getRange(Number(url.searchParams.get('row')), col).setValue(url.searchParams.get('value'));
+    res.writeHead(200, CORS); res.end('ok'); return;
+  }
   if (url.pathname === '/__table') {
     const t = backend.sheet(url.searchParams.get('name')).table();
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json' }, CORS)); res.end(JSON.stringify(t)); return;

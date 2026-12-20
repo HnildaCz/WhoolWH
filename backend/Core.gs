@@ -307,7 +307,7 @@ var Core = (function () {
     var alt = altOf(item, u, catUnit);
     if (alt) {
       var f = Number(item.vals && item.vals[alt.field]);
-      if (!(f > 0)) return { error: 'Položka nemá vyplněnou hodnotu pro přepočet na ' + u + ' (pole ' + alt.field + ').' };
+      if (!(f > 0)) return { error: 'Položka nemá vyplněnou hodnotu pro přepočet na ' + u + ' (pole ' + alt.field + ').', missing: { field: alt.field, unit: u } };
       return { qty: round6(n / f) };
     }
     if (catUnit !== 'ks') {
@@ -321,16 +321,31 @@ var Core = (function () {
     return { error: 'Tato kategorie nemá jednotku ' + u + '.' };
   }
 
+  /** cena za 1 jednotku skladu při úpravě ceny dávky: číslo od 0 do 1e9 (nebo { error }) */
+  function validateUnitPrice(raw) {
+    var p = parseNumber(raw);
+    if (isNaN(p) || p < 0 || p > 1e9) return { error: 'Zadej cenu od 0.' };
+    return { price: round6(p) };
+  }
+
   /**
    * Příjem: vytvoří parametry dávky.
-   * ks-kategorie: price = cena za 1 ks s DPH, qty celé číslo
-   * g-kategorie:  priceTotal = cena za celou dávku s DPH, qty v gramech
+   * ks-kategorie: price = cena za 1 ks s DPH (qty celé číslo; při zadání v jiné jednotce, např. 50 g vlny, je to cena za celý 1 ks a qty je desetinné)
+   * jiná kategorie: priceTotal = cena za celou dávku s DPH
+   * (forceTotal = zadáno v jiné jednotce než hlavní; priceTotal u ks-kategorie platí jen zpětně pro staré požadavky z fronty)
    */
   function makeBatch(catUnit, qty, price, priceTotal, forceTotal) {
     var q = parseNumber(qty);
     if (isNaN(q) || q <= 0) return { error: 'Množství musí být číslo větší než 0.' };
     if (q > 1e7) return { error: 'Množství je příliš velké.' };
+    if (catUnit === 'ks' && forceTotal && str(price) !== '') {
+      // jiná jednotka u kategorie v ks (např. 50 g vlny): cena je za celý 1 ks (klubko), cena dávky se dopočítá poměrem
+      var pu = parseNumber(price);
+      if (isNaN(pu) || pu < 0 || pu > 1e9) return { error: 'Zadej cenu za celý 1 ks (od 0).' };
+      return { qty: round6(q), unitPrice: round6(pu), total: round2(pu * round6(q)) };
+    }
     if (catUnit !== 'ks' || forceTotal) {
+      if (catUnit === 'ks' && str(priceTotal) === '') return { error: 'Zadej cenu za celý 1 ks (od 0).' };
       var t = parseNumber(priceTotal);
       if (isNaN(t) || t < 0 || t > 1e9) return { error: 'Zadej cenu celé dávky (od 0).' };
       return { qty: round6(q), unitPrice: round6(t / q), total: round2(t) };
@@ -527,6 +542,27 @@ var Core = (function () {
       min = Math.min(min, Math.floor((have + EPS) / (sq * reserveFactor(it.cat, reservePct))));
     }
     return isFinite(min) ? min : 0;
+  }
+
+  /**
+   * Co chybí na výrobu dalšího kusu. Vrací jen tehdy, když nejde vyrobit ani jeden kus (producible = 0),
+   * jinak []. Pro každý řádek, kde zásoba nestačí: { item, unit, have, need, missing } v jednotce řádku složení,
+   * potřeba včetně rezervy u vlny a výplně. Řádky, které nejdou přepočítat, a smazané položky se přeskočí.
+   */
+  function shortage(product, itemsById, units, reservePct) {
+    if (!product.lines.length || producible(product, itemsById, units, reservePct) > 0) return [];
+    var out = [];
+    product.lines.forEach(function (l) {
+      var it = itemsById[l.item];
+      var sq = lineStockQty(l, itemsById, units);
+      if (!it || sq === null || sq <= 0) return;
+      var f = reserveFactor(it.cat, reservePct);
+      var have = Number(it.stav) || 0;
+      if (sq * f - have <= EPS) return;
+      var perStock = Number(l.qty) / sq;   // jednotek řádku na 1 jednotku skladu
+      out.push({ item: l.item, unit: l.unit, have: round6(have * perStock), need: round6(Number(l.qty) * f), missing: round6((sq * f - have) * perStock) });
+    });
+    return out;
   }
 
   /**
@@ -820,8 +856,8 @@ var Core = (function () {
     validateValues: validateValues, validateEan: validateEan, validateMin: validateMin,
     itemKey: itemKey, findDuplicate: findDuplicate, eanKey: eanKey, findByEan: findByEan,
     totals: totals, categoryTotals: categoryTotals,
-    toStockQty: toStockQty, makeBatch: makeBatch, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
-    fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
+    toStockQty: toStockQty, makeBatch: makeBatch, validateUnitPrice: validateUnitPrice, idNumber: idNumber, nextId: nextId, sumLeft: sumLeft,
+    shortage: shortage, fifoConsume: fifoConsume, averageUnitPrice: averageUnitPrice,
     recipeQty: recipeQty, validateProduct: validateProduct, lineStockQty: lineStockQty, productCost: productCost,
     reserveFactor: reserveFactor, RESERVE_CATS: RESERVE_CATS, DEFAULT_RESERVE: DEFAULT_RESERVE, producible: producible, productNeeds: productNeeds, productKey: productKey, findProductDuplicate: findProductDuplicate,
     locStock: locStock, suggestAlloc: suggestAlloc, UNSORTED_NAME: UNSORTED_NAME,
