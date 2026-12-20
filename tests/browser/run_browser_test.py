@@ -420,7 +420,7 @@ def _(page, **k):
     add_line(page, 'kulaté', '2')
     add_line(page, 'prémiový', '1')
     lab(page, 'Hodiny práce').fill('2')
-    modal(page).locator('input[type=file]:not([capture])').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
+    modal(page).locator('input[aria-label="Fotka"]').set_input_files({'name': 'f.png', 'mimeType': 'image/png', 'buffer': PNG})
     expect(modal(page).locator('.photos img')).to_have_count(1)
     expect(modal(page)).to_contain_text('229 Kč')           # 0,5 ks × 40 × 1,1 + 2 × 2 + 1 × 3 + 2 h × 100
     page.screenshot(path=os.path.join(OUT, '08-editor-produktu.png'))
@@ -769,13 +769,29 @@ def _(page, **k):
     modal(page).locator('.modal-head button').click()
 
 
-@step('produkt bez materiálu (jen návod) jde uložit a nevyskladňuje se')
-def _(page, **k):
+@step('produkt bez materiálu (jen návod) s PDF přiloženými už při zakládání; nevyskladňuje se')
+def _(page, base, **k):
     page.click('nav button[data-screen=produkty]')
     page.click('button.fab')
     lab(page, 'Název').fill('Jen návod')
-    modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
+    ed = modal(page)
+    expect(ed).to_contain_text('Návody (PDF, nepovinné)')
+    fin = ed.locator('input[aria-label="PDF návody"]')
+    fin.set_input_files(files=[{'name': 'Velký atlas.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-' + b'0' * (16 * 1024 * 1024)}, {'name': 'text.txt', 'mimeType': 'text/plain', 'buffer': b'ahoj'}])
+    expect(ed.locator('.banner.err')).to_contain_text('limit 15 MB')
+    expect(ed.locator('.banner.err')).to_contain_text('jen soubor PDF')
+    expect(ed.locator('.filebox')).to_have_count(0)
+    pdf = b'%PDF-1.4\n' + b'x' * 3000
+    fin.set_input_files(files=[{'name': 'Návod A.pdf', 'mimeType': 'application/pdf', 'buffer': pdf}, {'name': 'Návod B.pdf', 'mimeType': 'application/pdf', 'buffer': pdf}, {'name': 'Návod C.pdf', 'mimeType': 'application/pdf', 'buffer': pdf}])
+    expect(ed.locator('.filebox')).to_have_count(3)
+    ed.locator('button[aria-label="Odebrat PDF"]').nth(2).click()
+    expect(ed.locator('.filebox')).to_have_count(2)
+    ed.locator('button.primary:has-text("Vytvořit produkt")').click()
     expect(modal(page)).to_contain_text('nemá žádný materiál')
+    expect(page.locator('.manuals .mrow')).to_have_count(2)
+    expect(page.locator('.manuals')).to_contain_text('Návod A.pdf')
+    expect(page.locator('.manuals')).to_contain_text('Návod B.pdf')
+    assert sorted(r['Název souboru'] for r in table(base, 'Návody')) == ['Návod A.pdf', 'Návod B.pdf']
     expect(modal(page).locator('button:has-text("Vyskladnit")')).to_have_count(0)
     modal(page).locator('.modal-head button').click()
     expect(card_p(page, 'Jen návod')).to_contain_text('bez materiálu')

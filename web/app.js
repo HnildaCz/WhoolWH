@@ -2215,6 +2215,49 @@
       } });
       [name, hours, rate].forEach(function (x) { x.addEventListener('input', drawCost); });
 
+      // PDF návody při zakládání produktu (u existujícího produktu se přidávají v jeho detailu)
+      var pdfs = [];
+      var pdfBox = h('div', {});
+      var pdfFile = h('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true, hidden: true, 'aria-label': 'PDF návody' });
+      var drawPdfs = function () {
+        clear(pdfBox);
+        pdfs.forEach(function (f, i) {
+          pdfBox.appendChild(h('div', { class: 'filebox' },
+            h('div', { class: 'grow' }, h('div', { class: 'mname', text: f.name }), h('div', { class: 'muted small', text: Core.fmtBytes(f.size) })),
+            h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Odebrat PDF', text: '✕', onclick: function () { pdfs.splice(i, 1); drawPdfs(); } })));
+        });
+      };
+      pdfFile.addEventListener('change', function () {
+        var fl = Array.prototype.slice.call(pdfFile.files || []);
+        pdfFile.value = '';
+        var problems = [];
+        fl.forEach(function (f) {
+          var v = Core.validateManualFile(f.name, f.size, f.type);
+          if (v.error) problems.push(f.name + ': ' + v.error);
+          else if (pdfs.length >= Core.MAX_PRODUCT_MANUALS) problems.push(f.name + ': Produkt může mít nejvýše ' + Core.MAX_PRODUCT_MANUALS + ' PDF.');
+          else pdfs.push(f);
+        });
+        showErr(err, problems.join(' '));
+        drawPdfs();
+      });
+      var pdfNode = h('div', {},
+        h('h3', { text: 'Návody (PDF, nepovinné)' }),
+        h('div', { class: 'muted small', text: 'Až ' + Core.MAX_PRODUCT_MANUALS + ' souborů, každý do ' + Math.round(Core.MAX_MANUAL_BYTES / 1048576) + ' MB. Nahrají se hned po vytvoření produktu.' }),
+        pdfFile, pdfBox,
+        h('button', { type: 'button', class: 'btn', style: 'margin-top:6px', text: '＋ Přidat PDF', onclick: function () { pdfFile.click(); } }));
+      var uploadPdfs = function (product, btn) {
+        var failed = [];
+        btn.disabled = true;
+        return pdfs.reduce(function (chain, f, i) {
+          return chain.then(function () {
+            btn.textContent = 'Nahrávám návod ' + (i + 1) + ' z ' + pdfs.length + '…';
+            return readAsDataUrl(f).then(function (data) {
+              return directCall('manualAdd', { id: product.id, name: Core.manualFileName(f.name), data: data });
+            }).catch(function () { failed.push(f.name); });
+          });
+        }, Promise.resolve()).then(function () { return failed; });
+      };
+
       var btn = h('button', { class: 'btn primary block', text: editing ? 'Uložit změny' : 'Vytvořit produkt', onclick: function () {
         var d = draft();
         var v = Core.validateProduct(d, itemsMap(), unitsMap());
@@ -2225,10 +2268,14 @@
         if (editing) fields.id = product.id;
         act(btn, err, editing ? 'productUpdate' : 'productCreate', fields).then(function (r) {
           if (!r) return;
-          m.close();
-          if (r.queued) { toast('Uloženo do fronty, odešle se po připojení.'); return; }
-          toast(editing ? 'Uloženo.' : 'Produkt vytvořen.');
-          if (!editing && r.product) { S.screen = 'produkty'; renderView(); openProduct(r.product.id); }
+          if (r.queued) { m.close(); toast(!editing && pdfs.length ? 'Produkt je ve frontě a odešle se po připojení. PDF přidej v jeho detailu.' : 'Uloženo do fronty, odešle se po připojení.'); return; }
+          var done = function (failed) {
+            m.close();
+            if (failed && failed.length) toast('Produkt je vytvořen, ale PDF se nenahrála: ' + failed.join(', ') + '. Přidej je v detailu produktu.', 'err');
+            else toast(editing ? 'Uloženo.' : (pdfs.length ? 'Produkt vytvořen, návody nahrány.' : 'Produkt vytvořen.'));
+            if (!editing && r.product) { S.screen = 'produkty'; renderView(); openProduct(r.product.id); }
+          };
+          if (!editing && r.product && pdfs.length) uploadPdfs(r.product, btn).then(done); else done();
         });
       } });
 
@@ -2242,6 +2289,7 @@
         h('label', { class: 'f grow' }, h('span', { text: 'Sazba Kč/h (nepovinné)' }), rate)));
       body.appendChild(costBox);
       body.appendChild(photos.node);
+      if (!editing) body.appendChild(pdfNode);
       body.appendChild(err);
       body.appendChild(btn);
       drawLines(); drawCost();

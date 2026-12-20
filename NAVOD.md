@@ -88,3 +88,10 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - **Produkt bez materiálu:** složení je nepovinné, takže jde uložit i produkt jen s návodem (PDF). Takový produkt má v seznamu „bez materiálu", tlačítko Vyskladnit se u něj nezobrazuje a server vyskladnění odmítne. Takových produktů může být víc. Po přidání materiálu se vyskladňovat dá.
 - **Hledání ve výběrech:** každý výběr s víc než 8 hodnotami (například Barva, Značka) se otevře v okně s políčkem Hledat nahoře. Hledá se bez ohledu na diakritiku a velikost písmen. Možnost „＋ Nová hodnota…" zůstává vždy v seznamu.
 - Nahraď `Core.gs` a `Code.gs` v Apps Scriptu a udělej novou verzi nasazení (`setup` není potřeba). Na GitHub nahraj `web/`, aplikaci na telefonu zavři a znovu otevři (cache v11).
+
+## Aktualizace: PDF návody už při zakládání produktu
+
+- V editoru nového produktu je sekce „Návody (PDF, nepovinné)": tlačítkem „＋ Přidat PDF" vybereš jeden nebo víc souborů (až 10, každý do 15 MB). Chybný soubor se hned odmítne s důvodem, vybraný jde odebrat křížkem.
+- PDF se nahrají hned po vytvoření produktu (průběh „Nahrávám návod 1 z N…"). Když se některé nenahraje, produkt zůstane vytvořený a aplikace napíše které soubory přidat v detailu.
+- Offline se produkt uloží do fronty a PDF je potřeba přidat v jeho detailu po odeslání (PDF vyžadují připojení).
+- Jen frontend: v Apps Scriptu se nic nemění. Nahraj `web/`, aplikaci v telefonu zavři a znovu otevři (cache v12).
