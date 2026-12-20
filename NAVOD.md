@@ -120,3 +120,9 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 
 - Když z aktuální zásoby nejde vyrobit ani jeden kus produktu (lze vyrobit 0), ukáže se v seznamu produktů i v detailu červený pruh „Chybí …: mám X z Y“ (v detailu „Na další kus chybí“ se všemi položkami). Potřeba počítá s rezervou u vlny a výplně. Když jde vyrobit aspoň jeden kus, pruh se nezobrazuje.
 - Jen frontend a sdílená logika (`Core.shortage`), Apps Script stačí zaktualizovat o `Core.gs`. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v17).
+
+## Aktualizace: název položky v pruhu o chybějícím materiálu
+
+- V pruhu „Chybí …“ (seznam produktů i detail) je název ve tvaru typ + textová pole, například „Oči · zelená · oválné“. Pole „Kde je uloženo“ se tu nezobrazuje. Řádek je proklik na chybějící položku.
+- Jen frontend. Nahraj `web/` a aplikaci zavři a znovu otevři (cache v19). Apps Script se nemění.
+- Doplnění (v19): do názvu se přidávají i rozměry (Velikost, Šířka, Délka…), například „Oči · černá · 10 mm · kulaté“. Hmotnost klubka a návin se nepřidávají.

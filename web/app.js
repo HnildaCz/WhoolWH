@@ -1871,22 +1871,48 @@
     drawProducts();
   }
 
-  // chybějící materiál na další kus; jen když nejde vyrobit ani jeden (jinak null). full = podrobně pro detail produktu
+  // název položky v pruhu o chybějícím materiálu: typ (kategorie) + textová pole, bez pole „Kde je uloženo“
+  function shortageTitle(it) {
+    var c = catOf(it.cat);
+    var parts = [c ? c.name : it.cat];
+    // číselná pole se přidají (Velikost, Šířka…), kromě přepočtových (hmotnost klubka, návin)
+    var conv = {};
+    Core.altsOf(it).forEach(function (a) { conv[a.field] = true; });
+    fieldsOf(it.cat).forEach(function (f) {
+      var v = it.vals[f.key];
+      if (v === '' || v === undefined || v === null) return;
+      if (Core.fold(f.name) === 'kde je ulozeno') return;
+      if (f.type === 'cislo') {
+        if (conv[f.key]) return;
+        parts.push(Core.fmt(v, 3) + (f.unit ? ' ' + f.unit : ''));
+        return;
+      }
+      parts.push(v);
+    });
+    return parts.join(' \u00b7 ');
+  }
+
+  // chybějící materiál na další kus; jen když nejde vyrobit ani jeden (jinak null). full = podrobně pro detail produktu.
+  // Každý řádek je proklik na chybějící položku.
   function shortageNode(p, full) {
     var im = itemsMap();
     var sh = Core.shortage(p, im, unitsMap(), reservePct());
     if (!sh.length) return null;
-    var one = function (x) { return itemTitle(im[x.item]); };
+    var row = function (x, text) {
+      var open = function (e) { e.stopPropagation(); openDetail(x.item); };
+      return h('div', { class: 'short-row', role: 'button', tabindex: '0', 'data-item': x.item, text: text, onclick: open, onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e); } } });
+    };
+    var one = function (x) { return shortageTitle(im[x.item]); };
     if (full) {
       return h('div', { class: 'short', 'data-shortage': '1' },
         h('b', { text: 'Na další kus chybí:' }),
         sh.map(function (x) {
-          return h('div', { text: one(x) + ' – mám ' + Core.fmt(x.have, 2) + ', potřebuji ' + Core.fmt(x.need, 2) + ' ' + x.unit + ' (chybí ' + Core.fmt(x.missing, 2) + ')' });
+          return row(x, one(x) + ' \u2013 mám ' + Core.fmt(x.have, 2) + ', potřebuji ' + Core.fmt(x.need, 2) + ' ' + x.unit + ' (chybí ' + Core.fmt(x.missing, 2) + ')');
         }));
     }
     var shown = sh.slice(0, 2);
     return h('div', { class: 'short', 'data-shortage': '1' },
-      shown.map(function (x) { return h('div', { text: 'Chybí ' + one(x) + ': mám ' + Core.fmt(x.have, 2) + ' z ' + Core.fmt(x.need, 2) + ' ' + x.unit }); }),
+      shown.map(function (x) { return row(x, 'Chybí ' + one(x) + ': mám ' + Core.fmt(x.have, 2) + ' z ' + Core.fmt(x.need, 2) + ' ' + x.unit); }),
       sh.length > shown.length ? h('div', { text: '+ dalších položek: ' + (sh.length - shown.length) }) : null);
   }
 

@@ -893,7 +893,18 @@ def _(page, base, **k):
 
 
 @step('produkt, který nejde vyrobit: v seznamu i v detailu je vidět, co chybí (mám x z y)')
-def _(page, **k):
+def _(page, base, **k):
+    # oči mají vlastní pole „Kde je uloženo“ s hodnotou box 2; ve výpisu chybějícího materiálu se nesmí objevit
+    page.click('nav button[data-screen=nastaveni]')
+    page.locator('.card', has_text='Oči').locator('button:has-text("＋ Přidat pole")').first.click()
+    page.locator('.modal').last.locator('label.f', has_text='Název pole').locator('input').fill('Kde je uloženo')
+    page.locator('.modal').last.locator('button:has-text("Přidat pole")').click()
+    expect(page.locator('.toast', has_text='Pole přidáno')).to_be_visible()
+    items = table(base, 'Položky')
+    row = [i for i, x in enumerate(items) if x.get('Tvar') == 'kulaté'][0] + 2
+    http_get(base + '/__setcell?name=' + urllib.request.quote('Položky') + '&row=%d&header=' % row + urllib.request.quote('Kde je uloženo') + '&value=box%202')
+    page.click('#btn-refresh')
+    page.wait_for_timeout(600)
     page.click('nav button[data-screen=produkty]')
     page.click('button.fab')
     lab(page, 'Název').fill('Obří medvěd')
@@ -901,10 +912,17 @@ def _(page, **k):
     modal(page).locator('button.primary:has-text("Vytvořit produkt")').click()
     expect(modal(page)).to_contain_text('lze vyrobit: 0 ks')
     expect(modal(page).locator('[data-shortage]')).to_contain_text('Na další kus chybí')
-    expect(modal(page).locator('[data-shortage]')).to_contain_text(re.compile(r'kulaté – mám [\d,]+, potřebuji 500 ks \(chybí [\d,]+\)'))
+    expect(modal(page).locator('[data-shortage]')).to_contain_text(re.compile(r'Oči · \S+ · [\d,]+ mm · kulaté – mám [\d,]+, potřebuji 500 ks \(chybí [\d,]+\)'))
+    expect(modal(page).locator('[data-shortage]')).not_to_contain_text('box 2')
     page.keyboard.press('Escape')
     c = card_p(page, 'Obří medvěd')
-    expect(c.locator('[data-shortage]')).to_contain_text(re.compile(r'Chybí .*kulaté: mám [\d,]+ z 500 ks'))
+    expect(c.locator('[data-shortage]')).to_contain_text(re.compile(r'Chybí Oči · \S+ · [\d,]+ mm · kulaté: mám [\d,]+ z 500 ks'))
+    expect(c.locator('[data-shortage]')).not_to_contain_text('box 2')
+    # řádek je proklik na chybějící položku
+    c.locator('.short-row').first.click()
+    expect(modal(page)).to_contain_text('Dávky na skladě')
+    expect(modal(page)).to_contain_text('kulaté')
+    page.keyboard.press('Escape')
     expect(c).to_contain_text('lze vyrobit')
     # produkt, který jde vyrobit, nic nehlásí
     other = page.locator('.card.item', has_not_text='Obří medvěd')
