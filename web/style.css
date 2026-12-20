@@ -48,6 +48,7 @@ label.chk input { width: auto; }
 .btn {
   font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer;
 }
+a.btn { display: inline-block; text-decoration: none; text-align: center; }
 .btn.primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
 .btn.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
 .btn.ghost { background: transparent; }

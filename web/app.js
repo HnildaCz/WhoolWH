@@ -827,6 +827,8 @@
     view.appendChild(h('div', { class: 'card' },
       h('div', { class: 'muted small', text: 'Přihlášen do ' + new Date(S.expires).toLocaleDateString('cs-CZ') + (queue.length ? ' · ve frontě ' + queue.length : '') }),
       h('div', { class: 'spacer' }),
+      h('a', { class: 'btn', href: 'manual.pdf', target: '_blank', rel: 'noopener', text: '📖 Zobrazit manuál' }),
+      h('div', { class: 'spacer' }),
       h('button', { class: 'btn', text: 'Odhlásit', onclick: logout })));
   }
 

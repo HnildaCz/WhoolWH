@@ -823,6 +823,18 @@ def _(page, base, **k):
     expect(page.locator('#toasts .toast')).to_have_count(0, timeout=12000)
 
 
+@step('Nastavení: odkaz „Zobrazit manuál“ otevírá PDF manuál')
+def _(page, base, **k):
+    page.click('nav button[data-screen=nastaveni]')
+    link = page.locator('a', has_text='Zobrazit manuál')
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute('href', 'manual.pdf')
+    expect(link).to_have_attribute('target', '_blank')
+    with urllib.request.urlopen(base + '/manual.pdf') as r:
+        assert r.status == 200 and r.read(5) == b'%PDF-', 'manual.pdf není platné PDF'
+    page.click('nav button[data-screen=sklad]')
+
+
 @step('po vypršení přihlášení (server +8 dní) apka vyžádá nové přihlášení')
 def _(page, base, **k):
     for _ in range(5):  # zavřít případná otevřená okna z předchozích kroků

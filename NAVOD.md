@@ -103,3 +103,8 @@ Při zakládání kategorie se jednotka vybere z nabídky (ks, g, kg, m, cm, ml,
 - Po uložení se ukáže potvrzení „Naskladněno … " s tlačítkem „Vrátit zpět" (platí asi 8 s, pak je Vrátit poslední operaci v detailu). Hledaný text a filtry v seznamu zůstanou.
 - Jen frontend. Nahraj `web/`, aplikaci zavři a znovu otevři (cache v14).
 - Kulaté tlačítko ＋ (nová položka) je ve Skladu vlevo dole, aby nepřekrývalo ＋ na kartách. Pod seznamem je rezerva, takže poslední karta jde vždy odrolovat nad spodní lištu.
+
+## Aktualizace: manuál v aplikaci
+
+- V Nastavení dole je tlačítko „📖 Zobrazit manuál“, které otevře `web/manual.pdf` v novém okně. Po prvním otevření ho uloží cache aplikace (funguje i offline, cache v15).
+- Aktuální PDF je vždy ve dvou kopiích: `web/manual.pdf` (pro aplikaci) a `docs/Sklad vlny - uživatelský manuál.pdf` (pro ruční použití). Při změně aplikace se přepisují obě.
